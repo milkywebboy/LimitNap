@@ -19,6 +19,10 @@ class RPCError(Exception):
     """An error suitable for display. Never includes raw server output."""
 
 
+class RPCRejected(RPCError):
+    """The server explicitly rejected a request with a matching ID."""
+
+
 def find_codex() -> str:
     """Support a minimal Finder PATH and standalone or app-bundled installations."""
     for name in (
@@ -193,7 +197,7 @@ class Codex:
                 if shared:
                     self._wire.upgrade(time.monotonic() + 3)
                 hello = self.call("initialize", {
-                    "clientInfo": {"name": "limitnap", "title": "LimitNap", "version": "0.4.0"},
+                    "clientInfo": {"name": "limitnap", "title": "LimitNap", "version": "0.5.0"},
                     "capabilities": {"experimentalApi": True},
                 }, timeout=5)
                 peer_home = hello.get("codexHome")
@@ -237,11 +241,11 @@ class Codex:
             if isinstance(exc, RPCError):
                 raise
             raise RPCError("Cannot communicate with Codex.") from None
+        error = reply.get("error")
+        if "result" not in reply and isinstance(error, dict) and type(error.get("code")) is int:
+            raise RPCRejected(f"Codex rejected {method} ({error['code']}).")
         if "error" in reply or not isinstance(reply.get("result"), dict):
-            error = reply.get("error")
-            code = error.get("code") if isinstance(error, dict) else None
-            reason = f" ({code})" if type(code) is int else ""
-            raise RPCError(f"Codex rejected {method}{reason}.")
+            raise RPCError("Invalid Codex response.")
         return reply["result"]
 
     def close(self):

@@ -10,7 +10,7 @@ LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the s
 <img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
 </p>
 
-**Experimental v0.4.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.5.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 
@@ -33,13 +33,13 @@ dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 
 Click the moon in your menu bar. LimitNap starts on **ALL**, which shows usage for every account and labels each watched session with its account. Pending sessions appear first, ordered by estimated reset time. The number beside the moon is the total waiting to resume.
 
-Account tabs show the provider logo. Smaller usage figures and the removal of the footer leave more room for sessions. Use **+** in the tab bar to add an account.
+Each usage window fits on one line with a fixed-width bar, percentage and estimated reset time. Account tabs show the provider logo. Use **+** in the tab bar to add an account.
 
 English is the default. From any tab, open **Settings** (gear) → **Language** and choose **English**, **日本語** or **System**. LimitNap saves your choice.
 
 1. Select a Codex account tab to manage its sessions and pause threshold. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
 2. Choose **Open shared Codex**. LimitNap opens a separate ChatGPT window for that profile. Sign in there if prompted. Refresh and check for **Shared**. Run the work you want monitored **in this window**. A normal desktop window can run a separate server even when both windows show identical history. Avoid opening the same active task in both.
-3. Choose **Manage** and select the conversations you want to watch. The picker lists up to 60 recent non-archived OpenAI chats. Each profile supports up to 30 watches.
+3. Choose **ALL → Watched → + Manage** to search by account label or session title. Results are grouped by Codex account. From an account tab, **+ Manage** shows only that account. Each account lists up to 60 recent chats and supports up to 30 watches. Deselecting a chat cancels any pending resume.
 4. Under Settings choose your pause percentage (95 by default). Turn **Auto** on for that account only after reviewing permissions. Check the displayed account before enabling it. By default checks run 15 seconds after a monitored scan finishes, otherwise 90 seconds. Leave both apps open and the Mac awake.
 5. Use the session menu to cancel monitoring or manually interrupt and unwatch a running session. A manual stop never schedules a resume. Settings also offers launch at login.
 
@@ -61,6 +61,12 @@ By default, the instructions apply only to the next automatic resume. LimitNap c
 - **Manual resets** can bring an already pending session back early. For each window that resets early, usage must drop to at most 5% and at most one quarter of the recorded blocking percentage. Its reset time must still be in the future and unchanged or later. At 0% usage, an explicit `resetsAt: null` also qualifies. LimitNap requires two consistent checks 10–120 seconds apart. It never redeems a reset for you.
 - The app starts a new turn in the original thread. This consumes usage and runs with the session’s existing permissions. No approvals are granted. Pending input, queued messages, changed turns and paused Goals prevent automatic continuation. Goal reactivation is outside this release.
 - The app writes a local journal before each interruption or continuation. If the outcome is unclear, check Codex manually before removing and re-adding the watch. This avoids blind retries. A second process cannot update the same journal concurrently.
+
+## Review a failed resume
+
+When a Codex usage window next reaches 100% or more, LimitNap flags a watched session only if its last automatic resume failed and no new turn has started since. The 95% pause threshold alone does not trigger a review. If Codex never confirms the outcome, check the conversation manually.
+
+Click the moon once to clear the red dot. The amber triangle stays beside each flagged session in **Watched**. After checking the conversation in Codex, click its triangle and choose **Mark reviewed**. This keeps the watch and sends no message.
 
 ## Claude Code
 

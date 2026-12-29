@@ -10,6 +10,7 @@ if args.count == 3 && args[1] == "--icon" {
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate, StatusMenuActions {
     private let updater = UpdateCheck()
+    private let badge = StatusBadge()
     let model = PanelModel(demo: args.contains("--demo") || args.contains("--preview"))
     let popover = NSPopover()
     var item: NSStatusItem!
@@ -56,10 +57,13 @@ if args.count == 3 && args[1] == "--icon" {
     func showCount() {
         let count = model.count
         item.button?.title = count > 0 ? " \(count)" : ""
+        if let button = item.button { badge.update(on: button, visible: model.hasUnreadReviews) }
         item.button?.toolTip = "LimitNap · \(count) " + tr("pending", "再開待ち")
+            + (model.hasUnreadReviews ? tr(" · Resume failed", " · 再開失敗・要確認") : "")
     }
 
     @MainActor @objc private func statusClick(_ button: NSStatusBarButton) {
+        model.markBadgeSeen()
         guard let event = NSApp.currentEvent,
               StatusMenu.isSecondary(event.type, modifiers: event.modifierFlags) else {
             toggle()

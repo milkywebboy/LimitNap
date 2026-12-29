@@ -13,10 +13,10 @@ private struct Chip: View {
 
 struct Panel: View {
     static let size = NSSize(width: 408, height: 524)
-    // The same track spans the card interior on ALL, Codex and Claude Code.
-    static let trackWidth = size.width - 2 * (16 + 14)
+    // Keep identical columns for every provider, percentage and date.
+    static let trackWidth: CGFloat = 174
     @ObservedObject var model: PanelModel
-    @State private var search = ""
+    @State private var reviewing: WatchedSession?
     @State private var label = ""
     @State private var confirm = ""
     @State private var target = ""
@@ -43,8 +43,8 @@ struct Panel: View {
                 ResumePromptEditor(model: model, item: editingPrompt)
             } else if model.page == "settings" {
                 settings(p)
-            } else if model.page == "pick", let p {
-                picker(p)
+            } else if model.page == "pick" {
+                WatchPicker(model: model)
             } else if !model.profiles.isEmpty {
                 accountTabs
                 if let p {
@@ -62,6 +62,17 @@ struct Panel: View {
         .onChange(of: model.page) { if $0 != "prompt" { editingPrompt = nil } }
         .background(Color(nsColor: .windowBackgroundColor))
         .alert(isPresented: Binding(get: { !confirm.isEmpty }, set: { if !$0 {confirm = ""} })) {
+            if confirm == "review", let item = reviewing, let id = item.chat.reviewID {
+                return Alert(
+                    title: Text(tr("Previous auto-resume failed", "前回の自動再開に失敗しました")),
+                    message: Text(item.profile.label + " · " + item.chat.name + "\n\n" +
+                        tr("The account reached its limit again. Check the conversation in Codex. Marking it reviewed keeps the watch and sends no message.",
+                           "このアカウントは再び上限に達しました。Codex で会話をご確認ください。確認済みにしても監視は継続し、メッセージは送信しません。")),
+                    primaryButton: .default(Text(tr("Mark reviewed", "確認済みにする"))) {
+                        model.send("reviewed", ["thread": item.chat.id, "reviewID": id], profile: item.profile.id)
+                    },
+                    secondaryButton: .cancel(Text(tr("Later", "あとで"))))
+            }
             let values: [String: (String,String,String)] = [
                 "enable": (tr("Enable automatic control?", "自動制御を有効にしますか？"),
                            tr("Only watched sessions are eligible. Resuming starts a new turn with existing permissions. Usage can lag and credits can still be spent.",
@@ -185,6 +196,7 @@ struct Panel: View {
                     if model.count > 0 {
                         Chip(text: tr("\(model.count) pending", "再開待ち \(model.count) 件"), color: accent)
                     }
+                    manageButton
                 }.padding(.horizontal, 4).padding(.top, 17).padding(.bottom, 5)
                 if sessions.isEmpty {
                     emptyState(all: true).padding(.vertical, 28)
@@ -228,7 +240,7 @@ struct Panel: View {
         VStack(spacing: 9) {
             Image(nsImage: emblem(28, template: true)).foregroundColor(accent)
             Text(tr("No sessions selected", "監視する会話がありません")).font(.headline)
-            Text(all ? tr("Select an account to manage sessions.", "アカウントを選択して会話を追加できます。")
+            Text(all ? tr("Use Manage to choose sessions across accounts.", "「会話を選ぶ」から各アカウントの会話を追加できます。")
                      : tr("Choose sessions to watch for a reset.", "「会話を選ぶ」から対象を追加できます。"))
                 .foregroundStyle(.secondary).font(.callout)
         }.frame(maxWidth: .infinity)
@@ -292,9 +304,7 @@ struct Panel: View {
                 Text(tr("Watched", "監視中")).font(.headline)
                 Text("\(p.watched.count)").foregroundColor(.secondary).font(.subheadline)
                 Spacer()
-                Button { search = ""; model.page = "pick" } label: {
-                    Label(tr("Manage", "会話を選ぶ"), systemImage: "plus")
-                }.buttonStyle(.plain).foregroundColor(accent).disabled(model.busy)
+                manageButton
             }.padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 8)
             if p.watched.isEmpty {
                 Spacer()
@@ -312,6 +322,12 @@ struct Panel: View {
         }.frame(maxHeight:.infinity,alignment:.top)
     }
 
+    private var manageButton: some View {
+        Button { model.page = "pick" } label: {
+            Label(tr("Manage", "会話を選ぶ"), systemImage: "plus")
+        }.buttonStyle(.plain).foregroundColor(accent).disabled(model.busy)
+    }
+
     private func controls(_ p: Profile) -> some View {
         Toggle(tr("Auto", "自動制御"), isOn: Binding(get:{p.enabled}, set: {
             if $0 { ask("enable") } else { model.send("settings",["enabled":false]) }
@@ -322,16 +338,8 @@ struct Panel: View {
     private func usage(_ w: WindowUsage, threshold: Int, compact: Bool = false) -> some View {
         let hot = w.usedPercent >= Double(threshold)
         let width = Self.trackWidth
-        return VStack(alignment: .leading, spacing: compact ? 5 : 7) {
-            HStack(alignment: .lastTextBaseline, spacing: 7) {
-                Text(w.label).font(compact ? .caption : .callout).lineLimit(1)
-                Text(String(format: "%.0f%%", w.usedPercent))
-                    .font(.system(size: compact ? 11 : 16, weight: .semibold, design: .rounded))
-                    .foregroundColor(hot ? amber : .primary).monospacedDigit()
-                Spacer(minLength: 4)
-                Text(tr("Resets ", "リセット ") + dateText(w.resetsAt))
-                    .foregroundStyle(.secondary).font(.caption).monospacedDigit().lineLimit(1)
-            }
+        return HStack(spacing: 8) {
+            Text(w.label).frame(width: 46, alignment: .leading)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.15))
                 Capsule().fill(hot ? amber : accent)
@@ -339,14 +347,35 @@ struct Panel: View {
                 Capsule().fill(Color.primary.opacity(0.8)).frame(width: 2, height: 12)
                     .offset(x: (width - 2) * Double(threshold) / 100)
             }.frame(width: width, height: 8)
-        }.frame(width: width)
+            Text(String(format: "%.0f%%", w.usedPercent))
+                .font(.system(size: compact ? 11 : 12, weight: .semibold, design: .rounded))
+                .foregroundColor(hot ? amber : .primary).frame(width: 34, alignment: .trailing)
+            Text(dateText(w.resetsAt)).foregroundStyle(.secondary)
+                .frame(width: 70, alignment: .trailing)
+                .help(tr("Estimated reset", "リセット予定"))
+                .accessibilityLabel(tr("Resets ", "リセット ") + dateText(w.resetsAt))
+        }
+        .font(.system(size: compact ? 11 : 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private func row(_ c: Chat, profile p: Profile, showAccount: Bool = false) -> some View {
         HStack(spacing: 10) {
             let tint: Color = c.pending ? accent : c.running ? green : .secondary
-            Image(systemName: c.pending ? "clock.arrow.circlepath" : c.running ? "waveform" : "bubble.left")
-                .foregroundColor(tint).frame(width: 30,height: 30).background(tint.opacity(0.11),in: Circle())
+            if c.reviewID != nil {
+                Button {
+                    reviewing = WatchedSession(profile: p, chat: c)
+                    ask("review", c.id, profile: p.id)
+                } label: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(amber).frame(width: 30, height: 30)
+                        .background(amber.opacity(0.13), in: Circle())
+                }.buttonStyle(.plain).disabled(model.busy)
+                    .accessibilityLabel(tr("Review failed resume", "再開失敗を確認"))
+                    .help(tr("The last auto-resume failed. Click to review.", "前回の自動再開に失敗。クリックして確認"))
+            } else {
+                Image(systemName: c.pending ? "clock.arrow.circlepath" : c.running ? "waveform" : "bubble.left")
+                    .foregroundColor(tint).frame(width: 30,height: 30).background(tint.opacity(0.11),in: Circle())
+            }
             VStack(alignment:.leading,spacing: 4) {
                 HStack(spacing: 7) {
                     Text(c.name).font(.system(size: 13, weight:.medium)).lineLimit(1).truncationMode(.middle)
@@ -405,34 +434,6 @@ struct Panel: View {
     private func editPrompt(_ c: Chat, profile p: Profile) {
         editingPrompt = WatchedSession(profile: p, chat: c)
         model.page = "prompt"
-    }
-
-    private func picker(_ p: Profile) -> some View {
-        VStack(alignment:.leading, spacing: 10) {
-            TextField(tr("Search recent sessions", "最近の会話を検索"), text:$search)
-                .textFieldStyle(.roundedBorder)
-            Text(tr("Selected sessions can be paused and resumed when Auto is on.", "自動制御がオンのとき、選択した会話が停止・再開の対象になります。"))
-                .font(.caption).foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack(alignment:.leading,spacing: 0) {
-                    ForEach(p.sessions.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)}) { c in
-                        Button { model.send(c.watched ? "unwatch" : "watch", ["thread":c.id]) } label: {
-                            HStack {
-                                Image(systemName:c.watched ? "checkmark.circle.fill" : "circle").foregroundColor(c.watched ? accent : .secondary)
-                                Text(c.name).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                if c.running { Chip(text:tr("Active", "実行中"),color:green) }
-                            }.padding(.vertical,9).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(model.busy || model.demo).help(c.name)
-                        Divider()
-                    }
-                }
-            }
-            HStack { Text(tr("Up to 60 recent chats", "最近の会話 最大60件")).foregroundStyle(.secondary).font(.caption)
-                Spacer()
-                Button(tr("Done", "完了")) { model.page = "home" }.buttonStyle(.borderedProminent)
-            }
-        }.padding(18)
     }
 
     private func settings(_ p: Profile?) -> some View {

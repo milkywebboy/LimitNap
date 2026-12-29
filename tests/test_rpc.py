@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from limitnap.rpc import Codex, RPCError, _Wire
+from limitnap.rpc import Codex, RPCError, RPCRejected, _Wire
 
 
 # The fake CLI deliberately mixes notifications, client requests, and replies.
@@ -75,10 +75,11 @@ class RPCTests(unittest.TestCase):
 
     def test_error_does_not_leak_server_output(self):
         with self.client as client:
-            with self.assertRaisesRegex(RPCError, r'^Codex rejected thread/list \(-42\)\.$'):
+            with self.assertRaisesRegex(RPCRejected, r'^Codex rejected thread/list \(-42\)\.$'):
                 client.call('thread/list')
-            with self.assertRaisesRegex(RPCError, r'^Cannot communicate with Codex\.$'):
+            with self.assertRaisesRegex(RPCError, r'^Cannot communicate with Codex\.$') as caught:
                 client.call('thread/goal/get')
+            self.assertNotIsInstance(caught.exception, RPCRejected)
 
     def test_timeout_closes_transport(self):
         with self.client as client:

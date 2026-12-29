@@ -49,13 +49,16 @@ struct Chat: Identifiable, Decodable {
     var at: Double?
     var resumePrompt: String?
     var repeatPrompt: Bool?
+    var reviewID: String?
     var running: Bool { status == "active" }
     var detail: String {
+        if reviewID != nil { return tr("Resume failed · Review", "再開失敗・要確認") }
         switch reason {
         case "verify": return tr("Check the result in Codex", "実行結果を要確認")
         case "goal-paused": return tr("Check Goal in Codex", "Goal の状態を確認")
         case "pending-input": return tr("Waiting for input", "入力・承認待ち")
         case "resumed": return tr("Resumed", "再開しました")
+        case "resume-failed": return tr("Resume failed", "再開に失敗しました")
         case "private-turn": return tr("Outside shared server", "共有サーバー外で実行中")
         case "ready-interrupt": return tr("Would pause", "停止条件に該当")
         case "ready-resume": return tr("Ready to resume", "再開可能")
@@ -152,6 +155,18 @@ final class PanelModel: ObservableObject {
     }
     var count: Int { profiles.flatMap(\.watched).filter(\.pending).count }
 
+    private static let seenKey = "seenResumeReviews"
+    private var seenReviews = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
+    private var reviewIDs: Set<String> { Set(profiles.flatMap(\.watched).compactMap(\.reviewID)) }
+    var hasUnreadReviews: Bool { !reviewIDs.isSubset(of: seenReviews) }
+
+    func markBadgeSeen() {
+        guard hasUnreadReviews else { return }
+        seenReviews = reviewIDs
+        if !demo { UserDefaults.standard.set(Array(seenReviews), forKey: Self.seenKey) }
+        didUpdate?()
+    }
+
     init(demo: Bool) {
         self.demo = demo
         if demo {
@@ -163,7 +178,7 @@ final class PanelModel: ObservableObject {
                         sessions: [
                             Chat(id: "app", name: tr("Polish the settings panel", "設定画面の仕上げ"), status: "idle", watched: true, pending: true, reason: "waiting-reset", eta: t + 28800, resumePrompt: tr("Run the UI tests.", "UI テストを実行してください。")),
                             Chat(id: "api", name: tr("Add API integration tests", "API結合テストの追加"), status: "idle", watched: true, pending: true, reason: "limit-reached", eta: t + 28800),
-                            Chat(id: "test", name: tr("Review the migration", "マイグレーションのレビュー"), status: "idle", watched: true, pending: false)
+                            Chat(id: "test", name: tr("Review the migration", "マイグレーションのレビュー"), status: "idle", watched: true, pending: false, reviewID: "sample-review")
                         ], email: "studio@example.com", checked: t),
                 Profile(id: "other", label: "Personal", enabled: false, threshold: 95, live: false,
                         windows: [WindowUsage(usedPercent: 41, windowDurationMins: 300, resetsAt: t+5000)],

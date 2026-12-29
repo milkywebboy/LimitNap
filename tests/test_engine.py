@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from limitnap import engine
-from limitnap.rpc import RPCError
+from limitnap.rpc import RPCError, RPCRejected
 
 
 class FakeCodex:
@@ -250,8 +250,144 @@ class MonitorTests(TestCase):
         self.a.lose_ack = "turn/start"
         self.assertEqual(self.poll()["reason"], "verify")
         self.store = engine.Store(self.store.root)
+        self.a.usage = 100
         self.assertEqual(self.poll()["reason"], "verify")
+        self.assertIsNone(self.poll()["reviewID"])
         self.assertEqual(self.a.effects.count("turn/start"), 1)
+
+    def test_only_failed_auto_turn_at_next_limit_needs_review(self):
+        other = self.command("add", home=str(self.homes[1]), label="B")["selected"]
+        self.enable(other)
+        self.enable()
+        self.poll()
+        self.recover()
+        self.assertEqual(self.poll()["reason"], "resumed")
+        self.a.status = "idle"
+        self.a.turn["status"] = "failed"
+        for used in (1, 95, 99):
+            self.a.usage = used
+            row = self.poll()
+            self.assertIsNone(row["reviewID"])
+            self.assertEqual(row["reason"], "resume-failed")
+        self.a.usage = self.b.usage = 100
+        cards = self.command()["profiles"]
+        review = cards[0]["sessions"][0]["reviewID"]
+        self.assertTrue(review)
+        self.assertIsNone(cards[1]["sessions"][0]["reviewID"])
+        self.store = engine.Store(self.store.root)
+        self.assertEqual(self.poll()["reviewID"], review)
+        with self.assertRaisesRegex(engine.StateError, "state-changed"):
+            self.command("reviewed", other, thread="work", reviewID=review)
+        with self.assertRaisesRegex(engine.StateError, "state-changed"):
+            self.command("reviewed", thread="work", reviewID="stale")
+        self.command("reviewed", thread="work", reviewID=review)
+        row = self.poll()
+        self.assertIsNone(row["reviewID"])
+        self.assertTrue(row["watched"])
+        self.assertEqual(self.a.effects.count("turn/start"), 1)
+
+    def test_new_manual_turn_supersedes_a_failed_resume(self):
+        self.enable()
+        self.poll()
+        self.recover()
+        self.poll()
+        self.a.status = "idle"
+        self.a.turn["status"] = "failed"
+        self.poll()
+        self.a.turn = {"id": "manual", "status": "failed"}
+        self.a.usage = 100
+        self.assertIsNone(self.poll()["reviewID"])
+
+    def test_completed_and_interrupted_turns_have_no_review(self):
+        self.enable()
+        self.poll()
+        self.recover()
+        self.poll()
+        self.a.turn["status"] = "completed"
+        self.a.status = "idle"
+        self.a.usage = 100
+        self.assertIsNone(self.poll()["reviewID"])
+        self.a.turn = {"id": "manual", "status": "inProgress"}
+        self.a.status = "active"
+        self.assertIsNone(self.poll()["reviewID"])
+        self.recover()
+        self.assertEqual(self.poll()["reason"], "resumed")
+        self.a.turn["status"] = "interrupted"
+        self.a.status = "idle"
+        self.a.usage = 100
+        self.assertIsNone(self.poll()["reviewID"])
+
+    def test_explicit_start_rejection_is_not_replayed(self):
+        self.enable()
+        self.poll()
+        self.recover()
+        original = self.a.call
+
+        def reject(method, params=None):
+            if method == "turn/start":
+                raise RPCRejected("Request denied")
+            return original(method, params)
+
+        with patch.object(self.a, "call", side_effect=reject):
+            self.assertEqual(self.poll()["reason"], "resume-failed")
+        self.assertIsNone(self.poll()["reviewID"])
+        self.a.usage = 101
+        row = self.poll()
+        self.assertTrue(row["reviewID"])
+        self.assertFalse(row["pending"])
+        self.command("reviewed", thread="work", reviewID=row["reviewID"])
+        self.recover()
+        self.assertIsNone(self.poll()["reviewID"])
+        self.assertEqual(self.a.messages, [])
+
+    def test_failed_load_and_successful_retry(self):
+        self.enable()
+        self.poll()
+        self.recover()
+        original = self.a.call
+
+        def reject(method, params=None):
+            if method == "thread/resume":
+                raise RPCRejected("Cannot load history")
+            return original(method, params)
+
+        with patch.object(self.a, "call", side_effect=reject):
+            self.assertEqual(self.poll()["reason"], "resume-failed")
+        self.a.usage = 100
+        self.assertTrue(self.poll()["reviewID"])
+        self.recover()
+        self.assertEqual(self.poll()["reason"], "resumed")
+        self.a.usage = 100
+        self.assertIsNone(self.poll()["reviewID"])
+        self.assertEqual(len(self.a.messages), 1)
+
+    def test_failed_start_response_is_reviewed_once_per_attempt(self):
+        self.enable()
+        self.poll()
+        original = self.a.call
+        def fail(method, params=None):
+            response = original(method, params)
+            if method == "turn/start":
+                self.a.status = "idle"
+                self.a.turn = dict(id=str(len(self.a.messages)), status="failed",
+                                   error={"codexErrorInfo": "usageLimitExceeded"})
+                return {"turn": dict(self.a.turn)}
+            return response
+
+        reviews = set()
+        with patch.object(self.a, "call", side_effect=fail):
+            for _ in range(2):
+                self.recover()
+                self.assertEqual(self.poll()["reason"], "resume-failed")
+                self.assertIsNone(self.poll()["reviewID"])
+                self.a.usage = 100
+                row = self.poll()
+                self.assertTrue(row["reviewID"])
+                reviews.add(row["reviewID"])
+                self.command("reviewed", thread="work", reviewID=row["reviewID"])
+                self.assertTrue(self.poll()["pending"])
+                self.assertIsNone(self.poll()["reviewID"])
+        self.assertEqual(len(reviews), 2)
 
     def test_thread_filters_and_no_persisted_prompt(self):
         self.a.name = None

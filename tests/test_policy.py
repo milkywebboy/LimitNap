@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from limitnap.policy import decide, windows
+from limitnap.policy import at_limit, decide, windows
 
 
 NOW = 1_800_000_000
@@ -34,6 +34,15 @@ def thread(status="inProgress", code=None, **fields):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_actual_quota_limit_for_reviews(self):
+        for data in (limits(100), limits(101), limits(0, secondary=window(100)),
+                     limits(0, rateLimitReachedType="rate_limit_reached")):
+            self.assertTrue(at_limit(data, NOW))
+        for data in (limits(95), limits(99.9), limits(100, NOW - 1),
+                     limits(95, spendControlReached=True), limits(2, allowed=False),
+                     limits(100, limitId="other"), limits("100"), {}):
+            self.assertFalse(at_limit(data, NOW))
+
     def setUp(self):
         self.job = decide(limits(), thread(), now=NOW).job
         self.stopped = thread("interrupted")

@@ -9,6 +9,71 @@ import Foundation
 
 @main
 struct PanelTests {
+    @MainActor static func testWatchPicker() {
+        let model = PanelModel(demo: true)
+        var first = model.profiles[0]
+        let claude = model.profiles[1]
+        var second = first
+        second.id = "another"
+        second.label = "Work"
+        first.sessions = [Chat(id: "shared", name: "First task", status: "idle", watched: true, pending: false)]
+        second.sessions = [Chat(id: "shared", name: "Second task", status: "idle", watched: false, pending: false)]
+        model.updateProfiles([first, claude, second])
+        func groups(_ search: String = "") -> [WatchPicker.Group] {
+            WatchPicker.groups(model.profiles, selected: model.selected, search: search)
+        }
+        precondition(groups().map(\.id) == [first.id, second.id])
+        precondition(groups(" task ").flatMap(\.sessions).map(\.watched) == [true, false])
+        precondition(groups(" woRK ").map(\.id) == [second.id])
+        precondition(groups("absent").isEmpty)
+        let matches = groups("SECOND")
+        precondition(matches.count == 1 && matches[0].id == second.id)
+        let body = model.command("watch", ["thread": matches[0].sessions[0].id], profile: matches[0].id)
+        precondition(body?["thread"] as? String == "shared" && body?["profile"] as? String == second.id)
+        precondition(model.command("watch", ["thread": "shared"], profile: nil) == nil)
+        model.updateProfiles([first, claude, second])
+        precondition(model.selected == nil)
+        model.selected = first.id
+        precondition(groups().map(\.id) == [first.id] && groups("second").isEmpty)
+        model.selected = claude.id
+        precondition(groups().isEmpty)
+        print("PASS ALL picker, search, account isolation and watch routing")
+    }
+
+    @MainActor static func testReviewBadge() {
+        let model = PanelModel(demo: true)
+        var account = model.profiles[0]
+        let other = model.profiles[1]
+        var chat = Chat(id: "work", name: "Task", status: "idle", watched: true, pending: false)
+        account.sessions = [account.sessions[0], chat]
+        model.updateProfiles([account, other])
+        model.selected = other.id
+        precondition(!model.hasUnreadReviews && model.count == 1)
+        chat.reviewID = "first-failure"
+        account.sessions[1] = chat
+        model.updateProfiles([account, other])
+        precondition(model.hasUnreadReviews && model.count == 1)
+        var redraws = 0
+        model.didUpdate = { redraws += 1 }
+        model.markBadgeSeen()
+        model.markBadgeSeen()
+        precondition(!model.hasUnreadReviews && redraws == 1 && model.count == 1)
+        precondition(model.profiles[0].watched[1].reviewID == chat.reviewID)
+        model.updateProfiles([account, other])
+        precondition(!model.hasUnreadReviews)
+        model.selected = nil
+        let body = model.command("reviewed", ["thread": chat.id, "reviewID": chat.reviewID!], profile: account.id)
+        precondition(body?["profile"] as? String == account.id && body?["thread"] as? String == chat.id)
+        precondition(body?["reviewID"] as? String == chat.reviewID && model.selected == nil)
+        account.sessions[1].reviewID = "later-failure"
+        model.updateProfiles([account, other])
+        precondition(model.hasUnreadReviews)
+        account.sessions[1].reviewID = nil
+        model.updateProfiles([account, other])
+        precondition(!model.hasUnreadReviews && model.count == 1)
+        print("PASS badge dismissal, review routing, refresh and subsequent failures")
+    }
+
     @MainActor static func main() {
         // Never change the installed app's preferences or access a live account.
         let suite = "LimitNapTests." + UUID().uuidString
@@ -24,6 +89,8 @@ struct PanelTests {
         defaults.set("unknown", forKey: AppLanguage.key)
         precondition(AppLanguage.preference(defaults) == .english)
         print("PASS English default and saved language")
+        testWatchPicker()
+        testReviewBadge()
 
         let model = PanelModel(demo: true)
         let first = model.profiles[0]

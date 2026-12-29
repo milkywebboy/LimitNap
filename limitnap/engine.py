@@ -9,8 +9,8 @@ import tempfile
 import time
 import uuid
 
-from .policy import decide, windows
-from .rpc import Codex, RPCError, find_codex
+from .policy import at_limit, decide, windows
+from .rpc import Codex, RPCError, RPCRejected, find_codex
 
 ROOT = Path.home() / "Library/Application Support/LimitNap"
 CONTINUE = ("The subscription window has reset. Continue the interrupted task in this "
@@ -132,6 +132,33 @@ def forget_confirmation(watch):
         watch["job"].pop("earlyReset", None)
 
 
+def clear_review(watch):
+    watch.pop("resumeAttempt", None)
+    watch.pop("reviewID", None)
+
+
+def observe_resume(watch, last, limits):
+    """Only a confirmed failure of our own latest continuation is reviewable."""
+    attempt = watch.get("resumeAttempt")
+    if not attempt or not last.get("id"):
+        return
+    if last["id"] != attempt["turnId"]:
+        # A stale snapshot can still show the turn we resumed from.
+        if last["id"] != watch.get("lastResumed"):
+            clear_review(watch)
+        return
+    if not attempt["failed"]:
+        if last.get("status") in ("completed", "interrupted"):
+            clear_review(watch)
+            return
+        if last.get("status") != "failed":
+            return
+        attempt["failed"] = True
+        watch["last"] = "resume-failed"
+    if not watch.get("reviewID") and at_limit(limits):
+        watch["reviewID"] = uuid.uuid4().hex
+
+
 def apply_action(api, binding, watch, decision, save):
     """Revalidate after disk/network delays. Journal before any ambiguous send."""
     tid = watch["id"]
@@ -146,7 +173,14 @@ def apply_action(api, binding, watch, decision, save):
         before = decide(initial, inspect(api, tid), watch.get("job"), binding["threshold"])
         if before.action != "resume":
             return "state-changed"
-        api.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+        try:
+            api.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+        except RPCRejected:
+            # Loading history did not send a message. Keep the pending job.
+            watch.pop("reviewID", None)
+            watch["resumeAttempt"] = dict(turnId=turn, failed=True)
+            save()
+            return "resume-failed"
     fresh, _, limits = identity(api)
     if list(fresh) != binding["identity"]:
         return "identity-mismatch"
@@ -155,6 +189,8 @@ def apply_action(api, binding, watch, decision, save):
         return "state-changed"
 
     # A crash after dispatch must never send another continuation on restart.
+    if action == "resume":
+        clear_review(watch)
     watch["uncertain"] = action
     save()
     if action == "interrupt":
@@ -171,19 +207,34 @@ def apply_action(api, binding, watch, decision, save):
                 return "waiting-reset"
             time.sleep(.2)
     else:
-        r = api.call("turn/start", {
-            "threadId": tid,
-            "input": [{"type": "text", "text": continuation(watch), "text_elements": []}],
-        })
+        try:
+            r = api.call("turn/start", {
+                "threadId": tid,
+                "input": [{"type": "text", "text": continuation(watch), "text_elements": []}],
+            })
+        except RPCRejected:
+            # No new turn to follow. Tie the rejection to the stopped turn
+            # and never automatically replay this submission.
+            watch.update(last="resume-failed", at=int(time.time()), lastResumed=turn,
+                         resumeAttempt=dict(turnId=turn, failed=True))
+            watch.pop("job", None)
+            del watch["uncertain"]
+            save()
+            return "resume-failed"
         new = r.get("turn") or {}
-        if new.get("id") and new["id"] != turn and new.get("status") in ("inProgress", "completed"):
-            watch.update(last="resumed", at=int(time.time()), lastResumed=turn)
+        if (isinstance(new, dict) and new.get("id") and new["id"] != turn
+                and new.get("status") in ("inProgress", "completed", "failed")):
+            failed = new["status"] == "failed"
+            if new["status"] != "completed":
+                watch["resumeAttempt"] = dict(turnId=new["id"], failed=failed)
+            watch.update(last="resume-failed" if failed else "resumed", at=int(time.time()),
+                         lastResumed=turn)
             watch.pop("job", None)
             del watch["uncertain"]
             if not watch.get("repeatPrompt"):
                 set_prompt(watch, "", False)
             save()
-            return "resumed"
+            return watch["last"]
     return "verify"
 
 
@@ -192,8 +243,9 @@ def tick(api, binding, limits, watch, save, mutate):
         return "verify"
     thread = inspect(api, watch["id"])
     last = (thread["turns"] or [{}])[0]
+    observe_resume(watch, last, limits)
     if last.get("id") and last["id"] == watch.get("lastResumed"):
-        return "verify"
+        return "resume-failed" if watch.get("last") == "resume-failed" else "verify"
     d = decide(limits, thread, watch.get("job"), binding["threshold"])
     if d.action == "clear":
         watch.pop("job", None)
@@ -217,6 +269,9 @@ def tick(api, binding, limits, watch, save, mutate):
         return result
     if last.get("status") == "inProgress" and thread["status"]["type"] == "notLoaded":
         return "private-turn"
+    if (watch.get("resumeAttempt", {}).get("failed")
+            and d.reason in ("inactive", "unverified-limit", "thread-changed")):
+        return "resume-failed"
     return d.reason
 
 
@@ -267,7 +322,8 @@ def monitored(p, rows, reasons):
                         status=(t.get("status") or {}).get("type", "unknown"),
                         reason=reasons.get(tid, "offline"), eta=job.get("resetAt"),
                         resumePrompt=w.get("resumePrompt"), repeatPrompt=w.get("repeatPrompt", False),
-                        pending=bool(job), last=w.get("last"), at=w.get("at")))
+                        pending=bool(job), last=w.get("last"), at=w.get("at"),
+                        reviewID=w.get("reviewID")))
     return out
 
 
@@ -391,6 +447,11 @@ def run(command, store=None, client=Codex):
                     raise StateError("not-listed")
                 # Save locally. Only a subsequent validated poll may start a turn.
                 set_prompt(watch, command.get("text"), command.get("repeat", False))
+            elif op == "reviewed":
+                watch = p["watches"].get(command.get("thread"))
+                if not watch or not command.get("reviewID") or command["reviewID"] != watch.get("reviewID"):
+                    raise StateError("state-changed")
+                clear_review(watch)
             elif op == "unwatch":
                 p["watches"].pop(command["thread"], None)
             elif op == "remove" and key != "default":

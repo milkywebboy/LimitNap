@@ -179,6 +179,24 @@ def exercise(home, executable, model):
         print("PASS: local quota stop → two early readings → original thread "
               "→ custom one-time prompt received once by the local model.")
 
+        # The server acknowledges turn/start before this local HTTP 429 arrives.
+        model.exhausted = True
+        seventh = start(owner, tid, "Local failed continuation test.")
+        check(poll(owner, tid, "failed")["id"] == seventh, "Expected quota stop.")
+        # Keep the new window aligned with the real server's completedAt.
+        watch = {"id": tid}
+        reset = int(time.time()) + 2
+        account.tick(watch, reset - 1, 100, reset, "limit-reached")
+        check("reviewID" not in watch, "Manual failure triggered a review.")
+        account.tick(watch, reset + 2, 0, reset + 604800, "resumed")
+        check(poll(owner, tid, "failed")["id"] != seventh, "Expected a failed continuation.")
+        account.tick(watch, reset + 3, 95, reset + 604800, "resume-failed")
+        check("reviewID" not in watch, "Review at the reserve threshold.")
+        account.tick(watch, reset + 4, 100, reset + 604800, "limit-reached")
+        check(watch.get("reviewID"), "Missing review at the next limit.")
+        print("PASS: acknowledged auto-resume → local HTTP 429 → no review at 95% "
+              "→ flagged at the next 100%.")
+
 
 def main():
     executable = find_codex()

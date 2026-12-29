@@ -59,6 +59,16 @@ def _reset(window):
     return value if _number(value) and value > 0 else None
 
 
+def at_limit(limits, now=None):
+    """Subscription exhaustion is independent of the user's reserve threshold."""
+    now = time.time() if now is None else now
+    bucket = _snapshot(limits)
+    return (bucket.get("rateLimitReachedType") == "rate_limit_reached"
+            or any(w["usedPercent"] >= 100 and (w.get("resetsAt") is None
+                                                or (_reset(w) or 0) > now)
+                   for _, w in _readings(bucket)))
+
+
 def _duration(window):
     value = window.get("windowDurationMins")
     return value if _number(value) and value > 0 else None
