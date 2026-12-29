@@ -40,6 +40,36 @@ struct PanelTests {
         print("PASS ALL picker, search, account isolation and watch routing")
     }
 
+    @MainActor static func testOtherHistory() {
+        let fixture = """
+        [
+            {"id":"first","label":"Studio","enabled":false,"threshold":95,"live":true,"windows":[],
+             "sessions":[],"history":[{"id":"past","name":"Older project","updatedAt":1782864000}]},
+            {"id":"second","label":"Lab","enabled":false,"threshold":95,"live":true,"windows":[],
+             "sessions":[{"id":"past","name":"Local project","watched":false,"pending":false,"status":"idle"}]}
+        ]
+        """
+        let profiles = try! JSONDecoder().decode([Profile].self, from: Data(fixture.utf8))
+        precondition(profiles[0].history?.first?.updatedAt == 1782864000 && profiles[1].history == nil)
+        let all = WatchPicker.groups(profiles, selected: nil, search: " PROJECT ")
+        precondition(all.count == 2 && all[0].sessions.isEmpty && all[1].history.isEmpty)
+        precondition(all[0].history.first?.id == "past" && all[1].sessions.count == 1)
+        for query in ["studio", "Older"] {
+            let found = WatchPicker.groups(profiles, selected: nil, search: query)
+            precondition(found.count == 1 && found[0].history.first?.id == "past")
+        }
+        precondition(WatchPicker.groups(profiles, selected: "second", search: "Older").isEmpty)
+        precondition(WatchPicker.groups(profiles, selected: "first", search: "")[0].history.count == 1)
+        precondition(WatchedSession.ordered(profiles).isEmpty)
+        let model = PanelModel(demo: true)
+        model.updateProfiles(profiles)
+        for op in ["watch", "unwatch", "prompt", "reviewed", "stop"] {
+            precondition(model.command(op, ["thread": "past"], profile: "first") == nil)
+        }
+        precondition(model.command("watch", ["thread": "past"], profile: "second") != nil)
+        print("PASS read-only history decoding, search and separation from session controls")
+    }
+
     @MainActor static func testReviewBadge() {
         let model = PanelModel(demo: true)
         var account = model.profiles[0]
@@ -90,6 +120,7 @@ struct PanelTests {
         precondition(AppLanguage.preference(defaults) == .english)
         print("PASS English default and saved language")
         testWatchPicker()
+        testOtherHistory()
         testReviewBadge()
 
         let model = PanelModel(demo: true)

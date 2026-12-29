@@ -77,6 +77,12 @@ struct Chat: Identifiable, Decodable {
     }
 }
 
+// A title from a different Codex home is not a controllable thread.
+struct HistorySession: Identifiable, Decodable {
+    let id, name: String
+    let updatedAt: Double
+}
+
 struct Profile: Identifiable, Decodable {
     var id, label: String
     var enabled: Bool
@@ -84,6 +90,7 @@ struct Profile: Identifiable, Decodable {
     var live: Bool
     var windows: [WindowUsage]
     var sessions: [Chat]
+    var history: [HistorySession]?
     var email: String?
     var workspace: String?
     var error: String?
@@ -231,6 +238,10 @@ final class PanelModel: ObservableObject {
         if op != "poll" && op != "status" && op != "add" {
             guard let owner = profile ?? selected, let account = profiles.first(where: { $0.id == owner }) else { return nil }
             if account.isClaude && !(op == "remove" || (op == "settings" && Set(values.keys) == ["label"])) { return nil }
+            if ["watch", "unwatch", "stop", "prompt", "reviewed"].contains(op) {
+                guard let thread = values["thread"] as? String,
+                      account.sessions.contains(where: { $0.id == thread }) else { return nil }
+            }
             body["profile"] = owner
         }
         return body

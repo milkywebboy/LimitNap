@@ -7,6 +7,7 @@ struct WatchPicker: View {
     struct Group: Identifiable {
         let account: Profile
         let sessions: [Chat]
+        let history: [HistorySession]
         var id: String { account.id }
     }
 
@@ -18,7 +19,11 @@ struct WatchPicker: View {
             let rows = match ? account.sessions : account.sessions.filter {
                 $0.name.localizedCaseInsensitiveContains(query)
             }
-            return match || !rows.isEmpty ? Group(account: account, sessions: rows) : nil
+            let history = (account.history ?? []).filter {
+                match || $0.name.localizedCaseInsensitiveContains(query)
+            }
+            guard match || !rows.isEmpty || !history.isEmpty else { return nil }
+            return Group(account: account, sessions: rows, history: history)
         }
     }
 
@@ -43,7 +48,7 @@ struct WatchPicker: View {
                                 if let error = group.account.error {
                                     Text(model.message(error)).font(.caption).foregroundColor(.orange)
                                         .fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
-                                } else if group.sessions.isEmpty {
+                                } else if group.sessions.isEmpty && group.history.isEmpty {
                                     Text(tr("No recent sessions.", "最近の会話がありません。"))
                                         .font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
                                 }
@@ -51,6 +56,9 @@ struct WatchPicker: View {
                                     session(chat, in: group.account)
                                         .id(WatchedSession.ID(profile: group.id, thread: chat.id))
                                     Divider()
+                                }
+                                if !group.history.isEmpty {
+                                    HistorySection(entries: group.history)
                                 }
                             } header: {
                                 accountHeader(group.account)
@@ -103,5 +111,41 @@ struct WatchPicker: View {
             .accessibilityLabel(account.label + " · " + chat.name)
             .accessibilityAddTraits(chat.watched ? .isSelected : [])
             .help(account.label + " · " + chat.name)
+    }
+}
+
+struct HistorySection: View {
+    let entries: [HistorySession]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Label(tr("Other local history", "別の保存先の履歴"), systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(tr("Read only", "読み取り専用")).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(tr("These sessions are in another Codex home. To use Auto, start a session in this account’s shared Codex window.",
+                    "別の場所に保存された会話です。自動制御するには、このアカウントの Codex 共有ウィンドウで会話を始めてください。"))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 5).padding(.bottom, 4)
+            ForEach(entries) { entry in
+                HStack(spacing: 8) {
+                    Text(entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
+                    Spacer(minLength: 0)
+                    Text(dateText(entry.updatedAt)).font(.caption).monospacedDigit()
+                        .foregroundStyle(.secondary).fixedSize()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(entry.id, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc").frame(width: 22, height: 24)
+                    }.buttonStyle(.plain).foregroundColor(accent)
+                        .accessibilityLabel(tr("Copy session ID", "セッションIDをコピー") + " · " + entry.name)
+                        .help(tr("Copy session ID", "セッションIDをコピー"))
+                }.padding(.vertical, 5)
+                Divider()
+            }
+        }.padding(.vertical, 8)
     }
 }

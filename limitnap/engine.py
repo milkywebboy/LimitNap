@@ -9,6 +9,7 @@ import tempfile
 import time
 import uuid
 
+from .history import other_history
 from .policy import at_limit, decide, windows
 from .rpc import Codex, RPCError, RPCRejected, find_codex
 
@@ -467,4 +468,13 @@ def run(command, store=None, client=Codex):
         save()
         results = [scan(a, command if op == "poll" or a is p else {}, save, client, store.root)
                    for a in profiles]
+        # Resolve historical titles only after all account-scoped operations.
+        # Keep them out of both the action path and the persisted state.
+        homes = {a["home"] for a in profiles if a.get("provider", "codex") == "codex"}
+        for account, result in zip(profiles, results):
+            if (result["provider"] == "codex" and result.get("checked")
+                    and not result.get("error") and len(homes) > 1):
+                result["history"] = other_history(
+                    homes - {account["home"]}, account.get("identity"),
+                    {row["id"] for row in result["sessions"]})
         return {"profiles": results, "selected": p["id"] if p and p in profiles else None}

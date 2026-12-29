@@ -306,7 +306,11 @@ struct Panel: View {
                 Spacer()
                 manageButton
             }.padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 8)
-            if p.watched.isEmpty {
+            if p.sessions.isEmpty, let history = p.history, !history.isEmpty {
+                ScrollView {
+                    HistorySection(entries: history).padding(.horizontal, 20)
+                }
+            } else if p.watched.isEmpty {
                 Spacer()
                 emptyState(all: false)
                 Spacer()

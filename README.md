@@ -10,7 +10,7 @@ LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the s
 <img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
 </p>
 
-**Experimental v0.5.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.5.1 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 
@@ -46,6 +46,12 @@ English is the default. From any tab, open **Settings** (gear) → **Language** 
 Right-click or Control-click the moon for **Open Settings**, **Check for Updates** or **Quit**. Closing the panel keeps monitoring active. Update checks run only when requested. They compare your installed version with public GitHub releases, including pre-releases. You can open the release page to review a new version. LimitNap never installs it automatically.
 
 For another Codex account, choose **+ → Codex**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
+
+### Where are my earlier sessions?
+
+Each Codex home has its own local history. If you used an account in another window before adding a dedicated profile, open **+ Manage → Other local history**. When the profile has no local sessions, this section also appears on its account tab. You can search these titles and copy a session ID. Only sessions listed by the profile's own Codex server can be watched. For automatic control, start a conversation in that account's shared window.
+
+LimitNap checks the local `state_5.sqlite` indexes of other configured Codex homes in read-only mode. It shows up to 60 recent top-level sessions whose creator user and workspace IDs both match the verified login. It uses just the ID, name and update time, skips unavailable or incompatible indexes, and never copies the conversations or changes your login.
 
 ## Add instructions for a Codex resume
 
