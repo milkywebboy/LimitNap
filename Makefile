@@ -5,6 +5,11 @@ build:
 	bash scripts/build.sh
 test:
 	python3 -B -m unittest discover -s tests -v
+ifeq ($(shell uname -s),Darwin)
+	@mkdir -p .build
+	xcrun swiftc -swift-version 5 -target "$$(uname -m)-apple-macos13.0" macos/Model.swift macos/StatusMenu.swift tests/PanelTests.swift -o .build/panel-tests
+	.build/panel-tests
+endif
 smoke:
 	python3 -B scripts/smoke_codex.py
 preview: build

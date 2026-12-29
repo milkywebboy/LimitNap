@@ -7,10 +7,10 @@ LimitNap is an open-source macOS menu bar app for people who run long Codex task
 [日本語ガイド](docs/ja.md) · [How recovery works](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
 
 <p align="center">
-<img src="docs/menu.png" width="375" alt="LimitNap menu with two watched sessions scheduled for a reset and one idle session. Sample data.">
+<img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
 </p>
 
-**Experimental v0.1.1 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.2.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 
@@ -23,7 +23,7 @@ make test
 make install
 ```
 
-This builds a locally signed, non-notarized app, installs it under your user Applications folder and opens the panel. To build without installing, use `make build`. Preview the menu with fictional data without contacting Codex:
+This builds a locally signed, non-notarized app, installs it under your user Applications folder and opens the panel. To build without installing, use `make build`. Run the following to preview the menu with fictional data without contacting Codex.
 
 ```sh
 dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
@@ -31,11 +31,17 @@ dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 
 ## First run
 
-1. Click the moon in your menu bar. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
+Click the moon in your menu bar. LimitNap starts on **ALL**, which shows usage for every account and labels each watched session with its account. Pending sessions appear first, ordered by estimated reset time. The number beside the moon is the total waiting to resume.
+
+English is the default. From any tab, open **Settings** (gear) → **Language** and choose **English** or **日本語**. LimitNap saves your choice.
+
+1. Select an account tab to manage its sessions and pause threshold. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
 2. Choose **Open shared Codex**. LimitNap opens a separate ChatGPT window for that profile. Sign in there if prompted. Refresh and check for **Shared**. Run the work you want monitored **in this window**. A normal desktop window can run a separate server even when both windows show identical history. Avoid opening the same active task in both.
 3. Choose **Manage** and select the conversations you want to watch. The picker lists up to 60 recent non-archived OpenAI chats. Each profile supports up to 30 watches.
 4. Under Settings choose your pause percentage (95 by default). Turn **Auto** on for that account only after reviewing permissions. Check the displayed account before enabling it. By default checks run 15 seconds after a monitored scan finishes, otherwise 90 seconds. Leave both apps open and the Mac awake.
-5. The moon shows the pending count. Click the account tabs to see pending sessions and estimated local reset times. The session menu can cancel monitoring or manually interrupt and unwatch a running session. A manual stop never schedules a resume. Settings also offers launch at login.
+5. Use the session menu to cancel monitoring or manually interrupt and unwatch a running session. A manual stop never schedules a resume. Settings also offers launch at login.
+
+To quit, right-click or Control-click the moon and choose **Quit LimitNap**. Closing the panel keeps monitoring active.
 
 For another account, choose **Add account**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
 

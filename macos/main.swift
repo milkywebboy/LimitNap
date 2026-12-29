@@ -14,7 +14,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var item: NSStatusItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let panel = Panel(model:model) { NSApp.terminate(nil) }
+        let panel = Panel(model:model)
         let host = NSHostingController(rootView:panel)
         host.view.frame = NSRect(x:0,y:0,width:408,height:566)
         if let i = args.firstIndex(of: "--preview"), i + 1 < args.count {
@@ -35,7 +35,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         item.button?.image = emblem(18,template:true)
         item.button?.target = self
-        item.button?.action = #selector(toggle)
+        item.button?.action = #selector(statusClick(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.imagePosition = .imageLeading
         popover.behavior = .transient
         popover.contentViewController = host
@@ -57,13 +58,28 @@ final class Delegate: NSObject, NSApplicationDelegate {
         item.button?.toolTip = "LimitNap · \(count) " + tr("pending", "再開待ち")
     }
 
-    @objc func toggle() {
+    @MainActor @objc private func statusClick(_ button: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent,
+              StatusMenu.isSecondary(event.type, modifiers: event.modifierFlags) else {
+            toggle()
+            return
+        }
+        if popover.isShown { popover.performClose(nil) }
+        // Assigning item.menu would also intercept normal clicks.
+        let menu = StatusMenu.make()
+        let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        button.highlight(true)
+        defer { button.highlight(false) }
+        menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: bottom), in: button)
+    }
+
+    private func toggle() {
         guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil) }
         else {
             NSApp.activate(ignoringOtherApps:true)
             popover.show(relativeTo:button.bounds, of:button, preferredEdge:.minY)
-            if !model.busy && !model.demo && Date().timeIntervalSince1970 - (model.current?.checked ?? 0) > 20 {
+            if !model.busy && !model.demo && Date().timeIntervalSince1970 - (model.lastCheck ?? 0) > 20 {
                 model.send("poll")
             }
         }

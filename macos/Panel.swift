@@ -18,10 +18,11 @@ struct Panel: View {
     @State private var confirm = ""
     @State private var target = ""
     @State private var activeHome: String?
-    var onQuit: () -> Void
+    @State private var actionProfile: String?
     var p: Profile? { model.current }
 
-    private func ask(_ name: String, _ id: String = "") {
+    private func ask(_ name: String, _ id: String = "", profile: String? = nil) {
+        actionProfile = profile ?? model.selected
         target = id
         confirm = name
     }
@@ -33,10 +34,13 @@ struct Panel: View {
             if !model.error.isEmpty { warning(model.error) }
             if model.page == "add" {
                 addPanel
-            } else if let p {
-                if model.page == "pick" { picker(p) }
-                else if model.page == "settings" { settings(p) }
-                else { home(p) }
+            } else if model.page == "settings" {
+                settings(p)
+            } else if model.page == "pick", let p {
+                picker(p)
+            } else if !model.profiles.isEmpty {
+                accountTabs
+                if let p { home(p) } else { overview }
             } else {
                 Spacer()
                 Text(tr("Reading Codex usage…", "利用状況を取得中…")).foregroundStyle(.secondary).frame(maxWidth: .infinity)
@@ -45,6 +49,7 @@ struct Panel: View {
             Divider()
             footer
         }
+        .environment(\.locale, Locale(identifier: model.language.japaneseUI ? "ja" : "en"))
         .tint(accent)
         .frame(width: 408, height: 566)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -71,8 +76,8 @@ struct Panel: View {
             let op = confirm
             let info = values[op] ?? ("","","")
             return Alert(title: Text(info.0), message: Text(info.1), primaryButton: .default(Text(info.2)) {
-                if op == "enable" { model.send("settings", ["enabled":true]) }
-                else { model.send(op, ["thread":target]) }
+                if op == "enable" { model.send("settings", ["enabled":true], profile:actionProfile) }
+                else { model.send(op, ["thread":target], profile:actionProfile) }
                 model.page = "home"
             }, secondaryButton: .cancel(Text(tr("Cancel", "キャンセル"))))
         }
@@ -98,7 +103,7 @@ struct Panel: View {
             }
             if model.page == "home" {
                 Button { label = p?.label ?? ""; model.page = "settings" } label: { Image(systemName: "gearshape").frame(width: 24,height: 24) }
-                    .buttonStyle(.plain).help(tr("Settings", "設定")).disabled(p == nil)
+                    .buttonStyle(.plain).help(tr("Settings", "設定"))
             }
         }.padding(.horizontal, 18).frame(height: 60)
     }
@@ -108,31 +113,124 @@ struct Panel: View {
             .font(.caption).foregroundColor(.orange).padding(.horizontal, 16).padding(.top, 8)
     }
 
+    private func tab(_ title: String, id: String?, usage: Double? = nil) -> some View {
+        let selected = id == model.selected
+        return Button { model.selected = id } label: {
+            HStack(spacing: 5) {
+                Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: 130)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let usage {
+                    Text(String(format: "%.0f%%", usage)).monospacedDigit().opacity(0.85)
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.horizontal, 12).frame(height: 30)
+            .foregroundColor(selected ? .white : .primary)
+            .background(selected ? accent : Color.secondary.opacity(0.10), in: Capsule())
+            .contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var accountTabs: some View {
+        HStack(spacing: 6) {
+            tab("ALL", id: nil)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.profiles) { a in
+                            tab(a.label, id: a.id, usage: a.windows.map(\.usedPercent).max()).id(a.id)
+                        }
+                    }
+                }
+                .onChange(of: model.selected) { id in
+                    if let id { proxy.scrollTo(id) }
+                    else if let first = model.profiles.first { proxy.scrollTo(first.id, anchor: .leading) }
+                }
+                .onAppear { if let id = model.selected { proxy.scrollTo(id) } }
+            }
+            Button { label = ""; activeHome = nil; model.page = "add" } label: {
+                Image(systemName: "plus").font(.body.bold()).frame(width: 30,height: 30)
+                    .background(Color.secondary.opacity(0.10), in: Circle())
+            }.buttonStyle(.plain).help(tr("Add account", "アカウントを追加"))
+        }.frame(height: 30).padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 12)
+    }
+
+    private var overview: some View {
+        let sessions = WatchedSession.ordered(model.profiles)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: 0) {
+                    ForEach(model.profiles) { account in
+                        if account.id != model.profiles.first?.id { Divider() }
+                        accountSummary(account)
+                    }
+                }.padding(.horizontal, 14)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.secondary.opacity(0.13)))
+
+                HStack(spacing: 6) {
+                    Text(tr("Watched", "監視中")).font(.headline)
+                    Text("\(sessions.count)").foregroundStyle(.secondary).font(.subheadline)
+                    Spacer()
+                    if model.count > 0 {
+                        Chip(text: tr("\(model.count) pending", "再開待ち \(model.count) 件"), color: accent)
+                    }
+                }.padding(.horizontal, 4).padding(.top, 17).padding(.bottom, 5)
+                if sessions.isEmpty {
+                    emptyState(all: true).padding(.vertical, 28)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(sessions) { item in
+                            row(item.chat, profile: item.profile, showAccount: true)
+                        }
+                    }.padding(.horizontal, 3)
+                }
+            }.padding(.horizontal, 16).padding(.bottom, 8)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func accountSummary(_ a: Profile) -> some View {
+        Button { model.selected = a.id } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Text(a.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Spacer()
+                    if a.error != nil || a.windows.isEmpty {
+                        Chip(text: a.error == "sign-in" ? tr("Sign in", "要ログイン") : tr("Check account", "要確認"), color: amber)
+                    } else if !a.live {
+                        Chip(text: tr("Read only", "読み取り専用"), color: .secondary)
+                    } else {
+                        Chip(text: a.enabled ? tr("Auto on", "自動制御オン") : tr("Auto off", "自動制御オフ"),
+                             color: a.enabled ? green : .secondary)
+                    }
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                }
+                ForEach(Array(a.windows.enumerated()), id: \.offset) { _, w in
+                    HStack(spacing: 9) {
+                        Text(w.label).frame(minWidth: 45, alignment: .leading)
+                        meter(w, threshold: a.threshold)
+                        Text(String(format: "%.0f%%", w.usedPercent)).fontWeight(.semibold)
+                            .foregroundColor(w.usedPercent >= Double(a.threshold) ? amber : .primary)
+                        Text(dateText(w.resetsAt)).foregroundStyle(.secondary)
+                            .help(tr("Estimated reset", "リセット予定"))
+                    }.font(.caption).monospacedDigit().lineLimit(1)
+                }
+            }.padding(.vertical, 11).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(tr("View ", "このアカウントを表示 ") + a.label)
+    }
+
+    private func emptyState(all: Bool) -> some View {
+        VStack(spacing: 9) {
+            Image(nsImage: emblem(28, template: true)).foregroundColor(accent)
+            Text(tr("No sessions selected", "監視する会話がありません")).font(.headline)
+            Text(all ? tr("Select an account to manage sessions.", "アカウントを選択して会話を追加できます。")
+                     : tr("Choose sessions to watch for a reset.", "「会話を選ぶ」から対象を追加できます。"))
+                .foregroundStyle(.secondary).font(.callout)
+        }.frame(maxWidth: .infinity)
+    }
+
     private func home(_ p: Profile) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(model.profiles) { a in
-                        Button {
-                            model.selected = a.id
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(a.label).lineLimit(1)
-                                if let u = a.windows.map(\.usedPercent).max() {
-                                    Text(String(format:"%.0f%%",u)).monospacedDigit().opacity(0.85)
-                                }
-                            }.font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 12).frame(height: 30)
-                                .foregroundColor(a.id == p.id ? .white : .primary)
-                                .background(a.id == p.id ? accent : Color.secondary.opacity(0.10), in: Capsule())
-                        }.buttonStyle(.plain)
-                    }
-                    Button { label = ""; activeHome = nil; model.page = "add" } label: {
-                        Image(systemName: "plus").font(.body.bold()).frame(width: 30,height: 30)
-                            .background(Color.secondary.opacity(0.10), in: Circle())
-                    }.buttonStyle(.plain).help(tr("Add account", "アカウントを追加"))
-                }
-            }.padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(p.display).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -170,18 +268,13 @@ struct Panel: View {
             }.padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 8)
             if p.watched.isEmpty {
                 Spacer()
-                VStack(spacing: 9) {
-                    Image(nsImage: emblem(28, template: true)).foregroundColor(accent)
-                    Text(tr("No sessions selected", "監視する会話がありません")).font(.headline)
-                    Text(tr("Choose sessions to watch for a reset.", "「会話を選ぶ」から対象を追加できます。"))
-                        .foregroundStyle(.secondary).font(.callout)
-                }.frame(maxWidth: .infinity)
+                emptyState(all: false)
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(p.watched.sorted { ($0.eta ?? .infinity) < ($1.eta ?? .infinity) }) { c in
-                            row(c, profile: p)
+                        ForEach(WatchedSession.ordered([p])) { item in
+                            row(item.chat, profile: p)
                         }
                     }.padding(.horizontal, 19)
                 }
@@ -206,24 +299,35 @@ struct Panel: View {
                 Spacer()
                 Text(tr("Resets ", "リセット ") + dateText(w.resetsAt)).foregroundStyle(.secondary).font(.caption)
             }
-            GeometryReader { g in
-                ZStack(alignment:.leading) {
-                    Capsule().fill(Color.secondary.opacity(0.15))
-                    Capsule().fill(hot ? amber : accent).frame(width:g.size.width * min(1, max(0,w.usedPercent / 100)))
-                    Capsule().fill(Color.primary.opacity(0.8)).frame(width: 2,height: 12)
-                        .offset(x: (g.size.width - 2) * Double(threshold) / 100)
-                }
-            }.frame(height: 8)
+            meter(w, threshold: threshold)
         }
     }
 
-    private func row(_ c: Chat, profile p: Profile) -> some View {
+    private func meter(_ w: WindowUsage, threshold: Int) -> some View {
+        GeometryReader { g in
+            ZStack(alignment:.leading) {
+                Capsule().fill(Color.secondary.opacity(0.15))
+                Capsule().fill(w.usedPercent >= Double(threshold) ? amber : accent)
+                    .frame(width:g.size.width * min(1, max(0,w.usedPercent / 100)))
+                Capsule().fill(Color.primary.opacity(0.8)).frame(width: 2,height: 12)
+                    .offset(x: max(0, g.size.width - 2) * Double(threshold) / 100)
+            }.frame(height: 8)
+        }.frame(height: 8)
+    }
+
+    private func row(_ c: Chat, profile p: Profile, showAccount: Bool = false) -> some View {
         HStack(spacing: 10) {
             let tint: Color = c.pending ? accent : c.running ? green : .secondary
             Image(systemName: c.pending ? "clock.arrow.circlepath" : c.running ? "waveform" : "bubble.left")
                 .foregroundColor(tint).frame(width: 30,height: 30).background(tint.opacity(0.11),in: Circle())
             VStack(alignment:.leading,spacing: 4) {
-                Text(c.name).font(.system(size: 13, weight:.medium)).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Text(c.name).font(.system(size: 13, weight:.medium)).lineLimit(1).truncationMode(.middle)
+                    if showAccount {
+                        Text(p.label).font(.caption.weight(.medium)).foregroundColor(accent)
+                            .lineLimit(1).frame(maxWidth: 100, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                    }
+                }
                 HStack(spacing: 6) {
                     Text(c.detail)
                     if c.pending, let eta = c.eta {
@@ -246,10 +350,10 @@ struct Panel: View {
                     NSPasteboard.general.setString(c.id, forType:.string)
                 }
                 if c.running && p.live {
-                    Button(tr("Stop and unwatch…", "停止して監視から外す…")) { ask("stop", c.id) }
+                    Button(tr("Stop and unwatch…", "停止して監視から外す…")) { ask("stop", c.id, profile: p.id) }
                 }
                 Button(c.pending ? tr("Cancel resume and unwatch", "再開予約と監視を解除") : tr("Unwatch", "監視を解除")) {
-                    model.send("unwatch", ["thread":c.id])
+                    model.send("unwatch", ["thread":c.id], profile: p.id)
                 }
             } label: {Image(systemName:"ellipsis.circle").font(.title3)}
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 26)
@@ -285,34 +389,56 @@ struct Panel: View {
         }.padding(18)
     }
 
-    private func settings(_ p: Profile) -> some View {
+    private func settings(_ p: Profile?) -> some View {
         Form {
-            Section(p.display) {
-                TextField(tr("Label", "表示名"), text:$label).onSubmit { model.send("settings", ["label":label]) }
-                Button(tr("Save name", "表示名を保存")) { model.send("settings",["label":label]) }
-                Picker(tr("Pause at", "停止する使用率"),selection: Binding(get:{p.threshold}, set:{model.send("settings",["threshold":$0])})) {
-                    ForEach(1...100,id:\.self) { n in Text("\(n)%").tag(n) }
-                }
-                controls(p)
-                Button(tr("Open shared Codex…", "共有接続で開く…")) { ask("launch") }
-                if p.error == "identity-mismatch" && !p.enabled {
-                    Button(tr("Bind new login…", "ログイン先の変更…")) { ask("rebind") }
-                }
-                if p.id != "default" {
-                    Button(tr("Remove account…", "一覧から削除…"),role:.destructive) { ask("remove") }
-                }
-            }.disabled(model.busy || model.demo)
             Section {
-                Picker(tr("Language", "言語"),selection: Binding(get:{model.language},set:{model.setLanguage($0)})) {
-                    Text("English").tag("en")
-                    Text("日本語").tag("ja")
-                    Text(tr("System", "システム")).tag("")
-                }
+                Picker(tr("Language", "言語"), selection: Binding(get: { model.language }, set: { model.setLanguage($0) })) {
+                    Text("English").tag(AppLanguage.english)
+                    Text("日本語").tag(AppLanguage.japanese)
+                    Text(tr("System", "システム")).tag(AppLanguage.system)
+                }.pickerStyle(.segmented)
                 Toggle(tr("Open at login", "ログイン時に開く"), isOn:Binding(get:{model.login},set:{_ in model.loginToggle()})).disabled(model.demo)
+            }
+            if let p {
+                accountSettings(p)
+            } else {
+                Section(tr("Account settings", "アカウント設定")) {
+                    ForEach(model.profiles) { account in
+                        Button {
+                            label = account.label
+                            model.selected = account.id
+                        } label: {
+                            HStack {
+                                Text(account.label).lineLimit(1)
+                                Spacer()
+                                Text(tr("Pause at ", "停止条件 ") + String(account.threshold) + "%").foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
             }
             Text(tr("Automatic checks run every 15 seconds after each scan. Usage reporting can lag. Credits may still be spent.", "自動制御時は確認完了から15秒後に再確認します。利用状況の反映に遅れがあるため、クレジットを消費する場合があります。"))
                 .font(.caption).foregroundStyle(.secondary)
         }.formStyle(.grouped)
+    }
+
+    private func accountSettings(_ p: Profile) -> some View {
+        Section(p.display) {
+            TextField(tr("Label", "表示名"), text:$label).onSubmit { model.send("settings", ["label":label]) }
+            Button(tr("Save name", "表示名を保存")) { model.send("settings",["label":label]) }
+            Picker(tr("Pause at", "停止する使用率"),selection: Binding(get:{p.threshold}, set:{model.send("settings",["threshold":$0])})) {
+                ForEach(1...100,id:\.self) { n in Text("\(n)%").tag(n) }
+            }
+            controls(p)
+            Button(tr("Open shared Codex…", "共有接続で開く…")) { ask("launch") }
+            if p.error == "identity-mismatch" && !p.enabled {
+                Button(tr("Bind new login…", "ログイン先の変更…")) { ask("rebind") }
+            }
+            if p.id != "default" {
+                Button(tr("Remove account…", "一覧から削除…"),role:.destructive) { ask("remove") }
+            }
+        }.disabled(model.busy || model.demo)
     }
 
     private var addPanel: some View {
@@ -352,10 +478,9 @@ struct Panel: View {
                     Label(tr("Add account", "アカウント追加"),systemImage:"person.badge.plus")
                 }.buttonStyle(.plain).disabled(model.busy)
                 Spacer()
-                Text(dateText(p?.checked,short:true)).monospacedDigit().help(tr("Last check", "最終確認"))
+                Text(tr("Last check ", "最終確認 ") + dateText(model.lastCheck, short:true)).monospacedDigit()
             }
-            Spacer()
-            Button(tr("Quit", "終了"),action:onQuit).buttonStyle(.plain)
+            if model.demo { Spacer() }
         }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal,18).frame(height:42)
     }
 }

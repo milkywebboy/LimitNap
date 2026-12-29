@@ -1,11 +1,29 @@
 import SwiftUI
 import ServiceManagement
 
+enum AppLanguage: String {
+    case english = "en", japanese = "ja", system
+
+    static let key = "uiLanguage"
+    static func preference(_ defaults: UserDefaults) -> AppLanguage {
+        guard let saved = defaults.string(forKey: key) else { return .english }
+        // In 0.1 an explicitly selected System was stored as an empty string.
+        return saved.isEmpty ? .system : AppLanguage(rawValue: saved) ?? .english
+    }
+
+    static var current: AppLanguage = {
+        if CommandLine.arguments.contains("--ja") { return .japanese }
+        if CommandLine.arguments.contains("--en") { return .english }
+        return preference(.standard)
+    }()
+
+    var japaneseUI: Bool {
+        self == .japanese || (self == .system && Locale.preferredLanguages.first?.hasPrefix("ja") == true)
+    }
+}
+
 func tr(_ en: String, _ ja: String) -> String {
-    if CommandLine.arguments.contains("--ja") { return ja }
-    if CommandLine.arguments.contains("--en") { return en }
-    let lang = UserDefaults.standard.string(forKey: "uiLanguage") ?? Locale.preferredLanguages.first ?? "en"
-    return lang.hasPrefix("ja") ? ja : en
+    AppLanguage.current.japaneseUI ? ja : en
 }
 
 struct WindowUsage: Decodable {
@@ -80,6 +98,24 @@ struct Response: Decodable {
     var error: String?
 }
 
+struct WatchedSession: Identifiable {
+    struct ID: Hashable {
+        let profile: String
+        let thread: String
+    }
+    let profile: Profile
+    let chat: Chat
+    var id: ID { ID(profile: profile.id, thread: chat.id) }
+
+    static func ordered(_ profiles: [Profile]) -> [WatchedSession] {
+        profiles.flatMap { p in p.watched.map { WatchedSession(profile: p, chat: $0) } }
+            .sorted { a, b in
+                if a.chat.pending != b.chat.pending { return a.chat.pending }
+                return (a.chat.eta ?? .infinity) < (b.chat.eta ?? .infinity)
+            }
+    }
+}
+
 func dateText(_ timestamp: Double?, short: Bool = false) -> String {
     guard let timestamp else { return "—" }
     let df = DateFormatter()
@@ -95,16 +131,20 @@ final class PanelModel: ObservableObject {
     @Published var profiles = [Profile]()
     @Published var busy = false
     @Published var error = ""
-    @Published var selected = "default"
+    // nil represents ALL. It is never a Codex profile.
+    @Published var selected: String?
     @Published var page = "home"
-    @Published var language = UserDefaults.standard.string(forKey: "uiLanguage") ?? ""
+    @Published private(set) var language = AppLanguage.current
     @Published var login = SMAppService.mainApp.status == .enabled
     var didUpdate: (() -> Void)?
     let demo: Bool
     private var timer: Timer?
-    var current: Profile? { profiles.first { $0.id == selected } ?? profiles.first }
+    var current: Profile? { profiles.first { $0.id == selected } }
+    var lastCheck: Double? {
+        if let current { return current.checked }
+        return profiles.compactMap(\.checked).max()
+    }
     var count: Int { profiles.flatMap(\.watched).filter(\.pending).count }
-    var total: Int { profiles.flatMap(\.watched).count }
 
     init(demo: Bool) {
         self.demo = demo
@@ -137,9 +177,11 @@ final class PanelModel: ObservableObject {
         }
     }
 
-    func setLanguage(_ lang: String) {
-        UserDefaults.standard.set(lang, forKey: "uiLanguage")
+    func setLanguage(_ lang: AppLanguage) {
+        UserDefaults.standard.set(lang.rawValue, forKey: AppLanguage.key)
+        AppLanguage.current = lang
         language = lang
+        didUpdate?()
     }
 
     func loginToggle() {
@@ -151,14 +193,31 @@ final class PanelModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
+    func command(_ op: String, _ values: [String: Any], profile: String?) -> [String: Any]? {
+        var body = values
+        body["op"] = op
+        if op != "poll" && op != "status" && op != "add" {
+            guard let owner = profile ?? selected, profiles.contains(where: { $0.id == owner }) else { return nil }
+            body["profile"] = owner
+        }
+        return body
+    }
+
+    func updateProfiles(_ profiles: [Profile], added: String? = nil) {
+        self.profiles = profiles
+        if let added { selected = added }
+        if let selected, !profiles.contains(where: { $0.id == selected }) {
+            self.selected = nil
+            page = "home"
+        }
+    }
+
     func send(_ op: String = "status", _ values: [String: Any] = [:], profile: String? = nil) {
         guard !busy, !demo else { return }
+        guard let body = command(op, values, profile: profile) else { return }
         busy = true
         timer?.invalidate()
         error = ""
-        var body = values
-        body["op"] = op
-        body["profile"] = profile ?? selected
         let data = try! JSONSerialization.data(withJSONObject: body)
         let root = Bundle.main.resourceURL!
         DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -184,9 +243,8 @@ final class PanelModel: ObservableObject {
                 self.busy = false
                 self.error = self.message(response.error)
                 if let profiles = response.profiles {
-                    self.profiles = profiles
-                    if let key = response.selected { self.selected = key }
-                    if !profiles.contains(where: { $0.id == self.selected }) { self.selected = "default" }
+                    // A background poll must not undo a tab switch made while it ran.
+                    self.updateProfiles(profiles, added: op == "add" ? response.selected : nil)
                 }
                 self.didUpdate?()
                 let interval = self.profiles.contains { $0.enabled && !$0.watched.isEmpty } ? 15.0 : 90.0
