@@ -139,6 +139,7 @@ final class PanelModel: ObservableObject {
     // nil represents ALL. It is never a Codex profile.
     @Published var selected: String?
     @Published var page = "home"
+    @Published var settingsLabel = ""
     @Published private(set) var language = AppLanguage.current
     @Published var login = SMAppService.mainApp.status == .enabled
     var didUpdate: (() -> Void)?
@@ -157,7 +158,8 @@ final class PanelModel: ObservableObject {
             let t = 1782864000.0
             profiles = [
                 Profile(id: "default", label: "Studio", enabled: true, threshold: 95, live: true,
-                        windows: [WindowUsage(usedPercent: 96, windowDurationMins: 10080, resetsAt: t + 28800)],
+                        windows: [WindowUsage(usedPercent: 8, windowDurationMins: 300, resetsAt: t + 3600),
+                                  WindowUsage(usedPercent: 100, windowDurationMins: 10080, resetsAt: t + 28800)],
                         sessions: [
                             Chat(id: "app", name: tr("Polish the settings panel", "設定画面の仕上げ"), status: "idle", watched: true, pending: true, reason: "waiting-reset", eta: t + 28800, resumePrompt: tr("Run the UI tests.", "UI テストを実行してください。")),
                             Chat(id: "api", name: tr("Add API integration tests", "API結合テストの追加"), status: "idle", watched: true, pending: true, reason: "limit-reached", eta: t + 28800),
@@ -184,6 +186,12 @@ final class PanelModel: ObservableObject {
         case "operation-failed": return tr("Operation failed. Check your Codex installation.", "操作に失敗しました。Codex の環境を確認してください。")
         default: return text ?? ""
         }
+    }
+
+    func openSettings(account: Profile? = nil) {
+        if let account { selected = account.id }
+        if page != "settings" || account != nil { settingsLabel = current?.label ?? "" }
+        page = "settings"
     }
 
     func setLanguage(_ lang: AppLanguage) {

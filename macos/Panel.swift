@@ -13,6 +13,8 @@ private struct Chip: View {
 
 struct Panel: View {
     static let size = NSSize(width: 408, height: 524)
+    // The same track spans the card interior on ALL, Codex and Claude Code.
+    static let trackWidth = size.width - 2 * (16 + 14)
     @ObservedObject var model: PanelModel
     @State private var search = ""
     @State private var label = ""
@@ -109,7 +111,7 @@ struct Panel: View {
                     .buttonStyle(.plain).help(tr("Check now", "今すぐ確認")).disabled(model.demo)
             }
             if model.page == "home" {
-                Button { label = p?.label ?? ""; model.page = "settings" } label: { Image(systemName: "gearshape").frame(width: 24,height: 24) }
+                Button { model.openSettings() } label: { Image(systemName: "gearshape").frame(width: 24,height: 24) }
                     .buttonStyle(.plain).help(tr("Settings", "設定"))
             }
         }.padding(.horizontal, 18).frame(height: 60)
@@ -216,14 +218,7 @@ struct Panel: View {
                     Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                 }
                 ForEach(Array(a.windows.enumerated()), id: \.offset) { _, w in
-                    HStack(spacing: 9) {
-                        Text(w.label).frame(minWidth: 45, alignment: .leading)
-                        meter(w, threshold: a.isClaude ? 100 : a.threshold)
-                        Text(String(format: "%.0f%%", w.usedPercent)).font(.system(size: 10, weight: .medium))
-                            .foregroundColor(w.usedPercent >= Double(a.isClaude ? 100 : a.threshold) ? amber : .primary)
-                        Text(dateText(w.resetsAt)).foregroundStyle(.secondary)
-                            .help(tr("Estimated reset", "リセット予定"))
-                    }.font(.caption).monospacedDigit().lineLimit(1)
+                    usage(w, threshold: a.isClaude ? 100 : a.threshold, compact: true)
                 }
             }.padding(.vertical, 11).contentShape(Rectangle())
         }.buttonStyle(.plain).help(tr("View ", "このアカウントを表示 ") + a.label)
@@ -261,7 +256,7 @@ struct Panel: View {
                  destination: URL(string: tr("https://github.com/milkywebboy/LimitNap#claude-code",
                                               "https://github.com/milkywebboy/LimitNap/blob/main/docs/ja.md#claude-code"))!)
             Spacer()
-        }.padding(.horizontal, 20).padding(.top, 12)
+        }.padding(.horizontal, 30).padding(.top, 12)
     }
 
     private func home(_ p: Profile) -> some View {
@@ -324,30 +319,27 @@ struct Panel: View {
             .disabled(model.busy || (!p.enabled && (!p.live || p.error != nil)) || model.demo)
     }
 
-    private func usage(_ w: WindowUsage, threshold: Int) -> some View {
+    private func usage(_ w: WindowUsage, threshold: Int, compact: Bool = false) -> some View {
         let hot = w.usedPercent >= Double(threshold)
-        return VStack(spacing: 7) {
-            HStack(alignment:.lastTextBaseline) {
-                Text(w.label).font(.callout)
-                Text(String(format:"%.0f%%",w.usedPercent)).font(.system(size: 16,weight:.semibold,design:.rounded))
+        let width = Self.trackWidth
+        return VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+            HStack(alignment: .lastTextBaseline, spacing: 7) {
+                Text(w.label).font(compact ? .caption : .callout).lineLimit(1)
+                Text(String(format: "%.0f%%", w.usedPercent))
+                    .font(.system(size: compact ? 11 : 16, weight: .semibold, design: .rounded))
                     .foregroundColor(hot ? amber : .primary).monospacedDigit()
-                Spacer()
-                Text(tr("Resets ", "リセット ") + dateText(w.resetsAt)).foregroundStyle(.secondary).font(.caption)
+                Spacer(minLength: 4)
+                Text(tr("Resets ", "リセット ") + dateText(w.resetsAt))
+                    .foregroundStyle(.secondary).font(.caption).monospacedDigit().lineLimit(1)
             }
-            meter(w, threshold: threshold)
-        }
-    }
-
-    private func meter(_ w: WindowUsage, threshold: Int) -> some View {
-        GeometryReader { g in
-            ZStack(alignment:.leading) {
+            ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.15))
-                Capsule().fill(w.usedPercent >= Double(threshold) ? amber : accent)
-                    .frame(width:g.size.width * min(1, max(0,w.usedPercent / 100)))
-                Capsule().fill(Color.primary.opacity(0.8)).frame(width: 2,height: 12)
-                    .offset(x: max(0, g.size.width - 2) * Double(threshold) / 100)
-            }.frame(height: 8)
-        }.frame(height: 8)
+                Capsule().fill(hot ? amber : accent)
+                    .frame(width: width * min(1, max(0, w.usedPercent / 100)))
+                Capsule().fill(Color.primary.opacity(0.8)).frame(width: 2, height: 12)
+                    .offset(x: (width - 2) * Double(threshold) / 100)
+            }.frame(width: width, height: 8)
+        }.frame(width: width)
     }
 
     private func row(_ c: Chat, profile p: Profile, showAccount: Bool = false) -> some View {
@@ -459,8 +451,7 @@ struct Panel: View {
                 Section(tr("Account settings", "アカウント設定")) {
                     ForEach(model.profiles) { account in
                         Button {
-                            label = account.label
-                            model.selected = account.id
+                            model.openSettings(account: account)
                         } label: {
                             HStack {
                                 Text(account.label).lineLimit(1)
@@ -480,8 +471,8 @@ struct Panel: View {
 
     private func accountSettings(_ p: Profile) -> some View {
         Section(p.display) {
-            TextField(tr("Label", "表示名"), text:$label).onSubmit { model.send("settings", ["label":label]) }
-            Button(tr("Save name", "表示名を保存")) { model.send("settings",["label":label]) }
+            TextField(tr("Label", "表示名"), text:$model.settingsLabel).onSubmit { model.send("settings", ["label":model.settingsLabel]) }
+            Button(tr("Save name", "表示名を保存")) { model.send("settings",["label":model.settingsLabel]) }
             if !p.isClaude {
                 Picker(tr("Pause at", "停止する使用率"),selection: Binding(get:{p.threshold}, set:{model.send("settings",["threshold":$0])})) {
                     ForEach(1...100,id:\.self) { n in Text("\(n)%").tag(n) }

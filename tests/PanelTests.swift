@@ -1,6 +1,12 @@
 import AppKit
 import Foundation
 
+@MainActor private final class TestActions: NSObject, StatusMenuActions {
+    var actions: [String] = []
+    func openSettings(_ sender: NSMenuItem) { actions.append("settings") }
+    func checkForUpdates(_ sender: NSMenuItem) { actions.append("updates") }
+}
+
 @main
 struct PanelTests {
     @MainActor static func main() {
@@ -63,13 +69,30 @@ struct PanelTests {
         precondition(StatusMenu.isSecondary(.rightMouseUp, modifiers: []))
         precondition(StatusMenu.isSecondary(.leftMouseUp, modifiers: [.control]))
         _ = NSApplication.shared
-        for (language, title) in [(AppLanguage.english, "Quit LimitNap"), (.japanese, "LimitNap を終了")] {
+        let target = TestActions()
+        for (language, titles) in [
+            (AppLanguage.english, ["Open Settings", "Check for Updates", "Quit"]),
+            (.japanese, ["設定を開く", "アップデートを確認", "終了"])
+        ] {
             AppLanguage.current = language
-            let menu = StatusMenu.make()
-            precondition(menu.items.count == 1 && menu.items[0].title == title)
-            precondition(menu.items[0].action == #selector(NSApplication.terminate(_:)))
-            precondition(menu.items[0].target === NSApplication.shared)
+            let menu = StatusMenu.make(target: target)
+            precondition(menu.items.map(\.title) == titles)
+            precondition(menu.items[2].action == #selector(NSApplication.terminate(_:)))
+            precondition(menu.items[2].target === NSApplication.shared)
+            target.actions = []
+            menu.performActionForItem(at: 0)
+            menu.performActionForItem(at: 1)
+            precondition(target.actions == ["settings", "updates"])
         }
-        print("PASS primary and secondary clicks and localized Quit action")
+        model.openSettings()
+        precondition(model.page == "settings" && model.settingsLabel == second.label)
+        model.openSettings(account: first)
+        precondition(model.selected == first.id && model.settingsLabel == first.label)
+        model.selected = nil
+        model.page = "home"
+        model.openSettings()
+        precondition(model.page == "settings" && model.current == nil && model.settingsLabel.isEmpty)
+        print("PASS primary and secondary clicks, localized menu order, actions and settings")
+        runUpdateTests()
     }
 }

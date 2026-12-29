@@ -8,7 +8,8 @@ if args.count == 3 && args[1] == "--icon" {
     exit(0)
 }
 
-final class Delegate: NSObject, NSApplicationDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, StatusMenuActions {
+    private let updater = UpdateCheck()
     let model = PanelModel(demo: args.contains("--demo") || args.contains("--preview"))
     let popover = NSPopover()
     var item: NSStatusItem!
@@ -66,11 +67,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         if popover.isShown { popover.performClose(nil) }
         // Assigning item.menu would also intercept normal clicks.
-        let menu = StatusMenu.make()
+        let menu = StatusMenu.make(target: self)
         let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
         button.highlight(true)
         defer { button.highlight(false) }
         menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: bottom), in: button)
+    }
+
+    func openSettings(_ sender: NSMenuItem) {
+        // Wait for AppKit to close the menu before presenting a transient popover.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.model.openSettings()
+            if !self.popover.isShown { self.toggle() }
+        }
+    }
+
+    func checkForUpdates(_ sender: NSMenuItem) {
+        updater.check()
     }
 
     private func toggle() {
@@ -85,7 +99,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 }
-let delegate = Delegate()
+let delegate = MainActor.assumeIsolated { Delegate() }
 application.delegate = delegate
 application.setActivationPolicy(.accessory)
 application.run()
