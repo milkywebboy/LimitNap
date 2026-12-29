@@ -1,0 +1,17 @@
+.PHONY: all build test smoke preview install
+
+all: build
+build:
+	bash scripts/build.sh
+test:
+	python3 -B -m unittest discover -s tests -v
+smoke:
+	python3 -B scripts/smoke_codex.py
+preview: build
+	dist/LimitNap.app/Contents/MacOS/LimitNap --preview docs/menu.png --en
+	dist/LimitNap.app/Contents/MacOS/LimitNap --preview docs/menu-ja.png --ja --dark
+install: build
+	@mkdir -p "$(HOME)/Applications"
+	@test ! -e "$(HOME)/Applications/LimitNap.app" || (echo "Quit and move the existing LimitNap.app before reinstalling." && exit 1)
+	ditto dist/LimitNap.app "$(HOME)/Applications/LimitNap.app"
+	open "$(HOME)/Applications/LimitNap.app" --args --show

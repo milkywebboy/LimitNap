@@ -1,0 +1,215 @@
+"""Exercise a real Codex daemon with two independent clients, entirely locally.
+
+Run from the repo with python3 scripts/smoke_codex.py. Both clients share only
+the temporary daemon. No sign-in, cloud model, real quota, or user thread.
+"""
+import json
+import os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from limitnap import engine
+from limitnap.rpc import Codex, find_codex
+
+
+class LocalModel(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if not self.path.endswith("/responses"):
+            self.send_error(404)
+            return
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.server.exhausted:
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {
+                "type": "usage_limit_reached", "code": "usage_limit_reached",
+                "message": "Limit reached", "resets_at": int(time.time()) + 1200,
+                "resets_in_seconds": 1200, "plan_type": "plus",
+            }}).encode())
+            return
+        self.server.seen.set()
+        # Hold the first request in flight for the second client to interrupt.
+        if not self.server.ready.wait(20):
+            return
+        item = dict(id="msg_1", type="message", role="assistant",
+                    content=[dict(type="output_text", text="Local test complete.")])
+        response = dict(id="resp_1", status="completed", output=[item])
+        events = [
+            dict(type="response.created", response={"id": "resp_1"}),
+            dict(type="response.output_item.added", item=dict(item, content=[])),
+            dict(type="response.output_item.done", item=item),
+            dict(type="response.completed", response=response),
+        ]
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in events:
+                self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Expected when the first turn was interrupted.
+
+
+def check(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def start(client, tid, prompt):
+    result = client.call("turn/start", dict(threadId=tid, input=[
+        dict(type="text", text=prompt, text_elements=[]),
+    ]))
+    return result["turn"]["id"]
+
+
+def poll(client, tid, status):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        thread = engine.inspect(client, tid)
+        if thread["turns"]:
+            turn = thread["turns"][0]
+            if turn["status"] == status:
+                return turn
+        time.sleep(0.08)
+    raise RuntimeError(f"Timed out waiting for {status}.")
+
+
+class FixtureAccount:
+    """Supply account readings and adapt a local test provider to the allowlist.
+
+    The production engine checks a signed-in OpenAI account. This isolated,
+    unsigned provider can still exercise all real thread and turn operations.
+    """
+    def __init__(self, client, tid):
+        self.client, self.tid, self.live = client, tid, client.live
+
+    def call(self, method, params=None):
+        if method == "account/read":
+            return dict(account={"type": "chatgpt"}, userId="fixture-user")
+        if method == "account/rateLimits/read":
+            return self.limits
+        if params and "threadId" in params:
+            check(params["threadId"] == self.tid, "Unexpected thread.")
+        reply = self.client.call(method, params)
+        if method == "thread/list":
+            for entry in reply["data"]:
+                check(entry["id"] == self.tid and entry["modelProvider"] == "fixture",
+                      "Unexpected thread or provider in temporary daemon.")
+                entry["modelProvider"] = "openai"  # Read-side metadata only.
+        return reply
+
+    def tick(self, watch, now, used, reset, expected):
+        self.limits = {
+            "accountId": "fixture", "ordinaryUsageAllowed": used < 100,
+            "rateLimits": {"primary": dict(usedPercent=used, windowDurationMins=10080,
+                                            resetsAt=reset)},
+        }
+        binding = {"identity": ["fixture-user", "fixture"], "threshold": 95}
+        with patch("time.time", return_value=now):
+            result = engine.tick(self, binding, self.limits, watch, lambda: None, True)
+        check(result == expected, f"Expected {expected}, received {result}.")
+
+
+def exercise(home, executable, model):
+    with Codex(str(home), executable) as owner, Codex(str(home), executable) as watcher:
+        check(owner.live and watcher.live, "No shared server.")
+        thread = owner.call("thread/start", dict(
+            modelProvider="fixture", model="gpt-5.4", cwd=str(home),
+            sandbox="read-only", approvalPolicy="never",
+        ))["thread"]
+        check(thread["modelProvider"] == "fixture", "Local fixture not selected.")
+        tid = thread["id"]
+        account = FixtureAccount(watcher, tid)
+        first = start(owner, tid, "This turn is a local interruption test.")
+        check(model.seen.wait(8), "The local model received no request.")
+        watch = {"id": tid}
+        now = int(time.time())
+        reset = now + 120
+        account.tick(watch, now, 95, reset, "waiting-reset")
+        check(poll(owner, tid, "interrupted")["id"] == first, "Unexpected interruption.")
+        account.tick(watch, reset + 1, 95, reset, "waiting-reset")
+        model.ready.set()
+        account.tick(watch, reset + 2, 0, reset + 604800, "resumed")
+        check(poll(owner, tid, "completed")["id"] != first, "Missing second turn.")
+        print("PASS: real Codex, two clients, local model, simulated 95% → interrupted "
+              "→ wait → reset → same thread completed.")
+
+        # A distinct interruption: server error before LimitNap saw the turn.
+        model.exhausted = True
+        third = start(owner, tid, "Local quota failure test.")
+        failed = poll(owner, tid, "failed")
+        check(failed["id"] == third and failed["error"]["codexErrorInfo"] == "usageLimitExceeded",
+              "Local 429 did not produce a structured quota failure.")
+        model.exhausted = False
+        watch = {"id": tid}
+        account.tick(watch, now, 100, reset, "limit-reached")
+        account.tick(watch, reset + 2, 0, reset + 604800, "resumed")
+        check(poll(owner, tid, "completed")["id"] != third, "Missing recovery turn.")
+        print("PASS: local HTTP 429 → usageLimitExceeded → adopted at 100% "
+              "→ simulated reset → same thread completed.")
+
+
+def main():
+    executable = find_codex()
+    with tempfile.TemporaryDirectory(prefix="ln-", dir="/tmp") as temp, \
+            ThreadingHTTPServer(("127.0.0.1", 0), LocalModel) as model:
+        home = Path(temp).resolve()
+        model.exhausted = False
+        model.seen = threading.Event()
+        model.ready = threading.Event()
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        (home / "config.toml").write_text(f'''model_provider = "fixture"
+model = "gpt-5.4"
+cli_auth_credentials_store = "ephemeral"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[model_providers.fixture]
+name = "Local test"
+base_url = "http://127.0.0.1:{model.server_port}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+''')
+        os.environ.clear()
+        os.environ.update(HOME=str(home), CODEX_HOME=str(home), TMPDIR=temp,
+                          PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+                          HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
+                          NO_PROXY="127.0.0.1,localhost")
+        os.chdir(home)
+        daemon = subprocess.Popen([executable, "app-server", "--listen", "unix://"],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            socket = home / "app-server-control/app-server-control.sock"
+            deadline = time.monotonic() + 10
+            while not socket.is_socket():
+                check(daemon.poll() is None and time.monotonic() < deadline,
+                      "Codex did not create its temporary control socket.")
+                time.sleep(0.05)
+            exercise(home, executable, model)
+        finally:
+            model.ready.set()
+            model.shutdown()
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
+            os.chdir("/")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,68 @@
+# LimitNap
+
+**Pause Codex before the cap. Pick up the same conversation when your allowance returns.**
+
+LimitNap is an open-source macOS menu bar app for people who run long Codex tasks across work and personal accounts. Choose the sessions to watch, set a usage threshold per account, and see which conversations are waiting for a reset. English and Japanese included.
+
+[日本語ガイド](docs/ja.md) · [How recovery works](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
+
+<p align="center">
+<img src="docs/menu.png" width="375" alt="LimitNap menu with two watched sessions scheduled for a reset and one idle session. Sample data.">
+</p>
+
+**Experimental v0.1.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+
+## Build on your Mac
+
+Requires macOS 13+, Xcode Command Line Tools with Swift and Python 3.9+, and a recent ChatGPT desktop app with Codex. The build uses local tools only. No pip or npm install is required.
+
+```sh
+git clone https://github.com/milkywebboy/LimitNap.git
+cd LimitNap
+make test
+make install
+```
+
+This builds a locally signed, non-notarized app, installs it under your user Applications folder and opens the panel. To build without installing, use `make build`. Preview the menu with fictional data without contacting Codex:
+
+```sh
+dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
+```
+
+## First run
+
+1. Click the moon in your menu bar. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
+2. Choose **Open shared Codex**. LimitNap opens a separate ChatGPT window for that profile. Sign in there if prompted. Refresh and check for **Shared**. Run the work you want monitored **in this window**. A normal desktop window can run a separate server even when both windows show identical history. Avoid opening the same active task in both.
+3. Choose **Manage** and select the conversations you want to watch. The picker lists up to 60 recent non-archived OpenAI chats. Each profile supports up to 30 watches.
+4. Under Settings choose your pause percentage (95 by default). Turn **Auto** on for that account only after reviewing permissions. Check the displayed account before enabling it. By default checks run 15 seconds after a monitored scan finishes, otherwise 90 seconds. Leave both apps open and the Mac awake.
+5. The moon shows the pending count. Click the account tabs to see pending sessions and estimated local reset times. The session menu can cancel monitoring or manually interrupt and unwatch a running session. A manual stop never schedules a resume. Settings also offers launch at login.
+
+For another account, choose **Add account**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
+
+## How recovery works
+
+- LimitNap checks every reported Codex usage window, including a single weekly window. When any reaches the configured threshold, it requests interruption of an active selected turn and verifies the result. An interrupt does not roll back commands or external side effects.
+- Already stopped? Select the session **while the usage window is exhausted**. A latest failed turn with structured `usageLimitExceeded` or `rateLimitExceeded` and supporting quota evidence can be adopted. Old errors found only after a reset require review.
+- The reset time is an estimate. Recovery requires a fresh window, all relevant usage readings below the threshold, the same identity and turn, and explicit permission for ordinary usage from Codex. A timer by itself never triggers a prompt.
+- The app starts a new turn in the original thread with a fixed continuation instruction. This consumes usage and runs with the session’s existing permissions. No approvals are granted. Pending input, queued messages, changed turns and paused Goals prevent automatic continuation. Goal reactivation is outside this release.
+- The app writes a local journal before each interruption or continuation. If the outcome is unclear, check Codex manually before removing and re-adding the watch. This avoids blind retries. A second process cannot update the same journal concurrently.
+
+### Transport and privacy
+
+The app uses [Codex App Server](https://learn.chatgpt.com/docs/app-server). For a dedicated window, it sets a process-local CLI path to [desktop-bridge](desktop-bridge). The adapter forwards the desktop's JSON lines to its own Codex server over a private Unix socket and preserves the launch arguments apart from the transport. No TCP listener, terminal profile edits or global CLI replacement. A compatible shared daemon is also supported. This integration depends on version-specific desktop startup flags and experimental RPC methods. If the bridge is unavailable, keep Auto off and use the read-only panel.
+
+Codex handles sign-in. LimitNap's state file stores profile paths, labels, account identifiers, watched titles, turn IDs and reset state under `~/Library/Application Support/LimitNap/`. Codex-managed homes and window data may contain credentials and history. Do not share that directory, raw session logs or screenshots of real accounts. LimitNap has no analytics service. Normal Codex network activity still applies.
+
+To uninstall, disable login launch, turn off Auto, finish work in shared windows, close them and quit LimitNap. Move the app to Trash. Your original Codex install stays intact. Keep the profile data until you have backed up anything needed.
+
+## Verification
+
+```sh
+make test       # isolated policy, state and transport tests
+make smoke      # real Codex server, disposable home and local HTTP model fixture
+make preview    # render sample English and Japanese panels
+```
+
+Tested on Apple Silicon, macOS 27.0.1, ChatGPT 26.1218.102019 and Codex CLI 0.180.0-alpha.5.1. The smoke test exercises real interrupt and resume operations plus a simulated HTTP 429. Account identity, quota, clock and model responses are fixtures. Live subscription resets, simultaneous paid accounts and every future desktop version are not covered.
+
+Inspired by [Codex Relay](https://github.com/Ian688/codex-relay) and [CodexBar](https://github.com/steipete/CodexBar). Built with Codex assistance. LimitNap is unaffiliated with OpenAI. [MIT license](LICENSE).

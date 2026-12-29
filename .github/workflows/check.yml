@@ -1,0 +1,13 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  macOS:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make test
+      - run: make build

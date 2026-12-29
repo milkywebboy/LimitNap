@@ -1,0 +1,159 @@
+#!/usr/bin/python3
+"""Opt-in stdio adapter for one separately launched Codex desktop process.
+
+Pass the desktop's JSON lines unchanged to its own Codex server via a private
+Unix socket. No account handling, message inspection, or automatic replies.
+"""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from limitnap.rpc import _Wire, RPCError
+
+
+def server_args(args, path):
+    """Rewrite only a direct stdio app-server launch. Leave CLI commands alone."""
+    # Bootstrap, login and helper processes also use stdio. Only the main
+    # desktop server advertises this particular feature/config combination.
+    if "--analytics-default-enabled" not in args or "features.code_mode_host=true" not in args:
+        return None
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] in ("--", "--help", "-h", "--version", "-V"):
+            return None
+        i += 2 if args[i] in ("-c", "--config", "--enable", "--disable", "-p", "--profile") else 1
+    if args[i:i+1] != ["app-server"]:
+        return None
+    prefix = args[:i+1]
+    i += 1
+    if i < len(args) and not args[i].startswith("-"):
+        return None
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--help", "-h", "--version", "-V", "--print-startup-config"):
+            return None
+        if arg == "--listen":
+            if args[i+1:i+2] != ["stdio://"]:
+                return None
+            i += 1
+        elif arg.startswith("--listen=") and arg != "--listen=stdio://":
+            return None
+        elif arg not in ("--listen=stdio://", "--stdio"):
+            prefix.append(arg)
+        i += 1
+    return prefix + ["--listen", "unix://" + path]
+
+
+class DesktopWire(_Wire):
+    def __init__(self, stream):
+        super().__init__(SimpleNamespace(stdin=stream, stdout=stream), True)
+        self.lock = threading.Lock()
+
+    def _write(self, data, deadline):
+        # Replies to protocol pings share this writer with outgoing requests.
+        with self.lock:
+            super()._write(data, deadline)
+
+
+def pump(stream, stopped):
+    wire = DesktopWire(stream)
+    wire.upgrade(time.monotonic() + 10)
+
+    def forward():
+        try:
+            while True:
+                message = wire.receive(time.monotonic() + 86400 * 30)
+                data = memoryview(message + b"\n")
+                while data:
+                    data = data[os.write(1, data):]
+        except (OSError, RPCError):
+            pass
+        finally:
+            stopped.set()
+
+    def backward():
+        try:
+            data = bytearray()
+            while True:
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    return
+                data.extend(chunk)
+                while True:
+                    end = data.find(b"\n")
+                    if end < 0:
+                        break
+                    line = bytes(data[:end]).rstrip(b"\r")
+                    del data[:end + 1]
+                    if line:
+                        wire._frame(1, line, time.monotonic() + 30)
+        except (OSError, RPCError):
+            pass
+        finally:
+            stopped.set()
+
+    for fn in (forward, backward):
+        threading.Thread(target=fn, daemon=True).start()
+    stopped.wait()
+
+
+def main():
+    binary = os.environ.pop("LIMITNAP_CODEX", "")
+    path = os.environ.pop("LIMITNAP_SOCKET", "")
+    os.environ.pop("CODEX_CLI_PATH", None)
+    if not os.path.isabs(binary) or os.path.samefile(binary, __file__):
+        return 1
+    args = server_args(sys.argv[1:], path) if path else None
+    if args is None:
+        os.execv(binary, [binary] + sys.argv[1:])
+
+    # Never bind a public listener or share a transport between profiles.
+    address = Path(path)
+    if not address.is_absolute() or len(os.fsencode(path)) > 103:
+        return 1
+    address.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = address.parent.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or os.path.lexists(path):
+        os.execv(binary, [binary] + sys.argv[1:])
+    stopped = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stopped.set())
+    server = subprocess.Popen([binary, *args], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    bound = None
+    try:
+        until = time.monotonic() + 15
+        while not address.is_socket():
+            if server.poll() is not None or time.monotonic() >= until or stopped.wait(.04):
+                return 1
+        bound = address.stat().st_ino
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.connect(path)
+            with conn.makefile("rwb", buffering=0) as stream:
+                pump(stream, stopped)
+        return 0
+    finally:
+        if server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+        if bound is not None and address.is_socket() and address.stat().st_ino == bound:
+            address.unlink()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RPCError, ValueError):
+        sys.exit(1)
