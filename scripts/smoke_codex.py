@@ -3,6 +3,7 @@
 Run from the repo with python3 scripts/smoke_codex.py. Both clients share only
 the temporary daemon. No sign-in, cloud model, real quota, or user thread.
 """
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,7 @@ class FixtureAccount:
     """
     def __init__(self, client, tid):
         self.client, self.tid, self.live = client, tid, client.live
+        self.effects = []
 
     def call(self, method, params=None):
         if method == "account/read":
@@ -104,6 +106,8 @@ class FixtureAccount:
             return self.limits
         if params and "threadId" in params:
             check(params["threadId"] == self.tid, "Unexpected thread.")
+        if method in ("turn/interrupt", "thread/resume", "turn/start"):
+            self.effects.append(method)
         reply = self.client.call(method, params)
         if method == "thread/list":
             for entry in reply["data"]:
@@ -112,16 +116,70 @@ class FixtureAccount:
                 entry["modelProvider"] = "openai"  # Read-side metadata only.
         return reply
 
-    def tick(self, watch, now, used, reset, expected):
+    def set_usage(self, used, reset):
         self.limits = {
             "accountId": "fixture", "ordinaryUsageAllowed": used < 100,
             "rateLimits": {"primary": dict(usedPercent=used, windowDurationMins=10080,
                                             resetsAt=reset)},
         }
+
+    def tick(self, watch, now, used, reset, expected):
+        self.set_usage(used, reset)
         binding = {"identity": ["fixture-user", "fixture"], "threshold": 95}
         with patch("time.time", return_value=now):
             result = engine.tick(self, binding, self.limits, watch, lambda: None, True)
         check(result == expected, f"Expected {expected}, received {result}.")
+
+
+def exercise_source(home, model, owner, watcher, tid):
+    """The watch belongs to a different home, but the original server runs the turn."""
+    source = engine.profile("original", home, "Original")
+    source["identity"] = ["fixture-user", "other-workspace"]
+    profile = engine.profile("owner", home / "other-home", "Owner")
+    profile.update(identity=["fixture-user", "fixture"], enabled=True)
+    profile["watches"][tid] = dict(id=tid, sourceProfile=source["id"])
+    source_api = FixtureAccount(watcher, tid)
+    owner_api = FixtureAccount(owner, tid)
+
+    def connect(path):
+        check(path == source["home"], "Cross-home operation targeted the wrong server.")
+        return nullcontext(source_api)
+
+    def owns_thread(candidate, identity, thread):
+        # An unsigned fixture has no ChatGPT creator IDs in the local index.
+        return candidate is source and list(identity) == profile["identity"] and thread == tid
+
+    def scan(now, used, reset, workspace):
+        source_api.set_usage(used, reset)
+        source_api.limits["accountId"] = workspace
+        owner_api.set_usage(used, reset)
+        reasons = {}
+        with patch("time.time", return_value=now), patch.object(engine, "owns_thread", owns_thread):
+            engine.watch_source(owner_api, profile, source, profile["watches"], {"op": "poll"},
+                                connect, {}, reasons, lambda: None)
+        return reasons[tid]
+
+    model.exhausted = False
+    model.seen.clear()
+    model.ready.clear()
+    first = start(owner, tid, "Local cross-home watch test.")
+    check(model.seen.wait(8), "Cross-home turn never reached the local model.")
+    now = int(time.time())
+    reset = now + 120
+    check(scan(now, 95, reset, "other-workspace") == "source-account"
+          and not source_api.effects, "Wrong workspace could interrupt the source.")
+    check(scan(now, 95, reset, "fixture") == "waiting-reset", "Source did not pause.")
+    check(poll(owner, tid, "interrupted")["id"] == first, "Wrong source turn interrupted.")
+    model.ready.set()
+    check(scan(reset + 1, 0, reset + 604800, "other-workspace") == "source-account"
+          and source_api.effects == ["turn/interrupt"], "Wrong workspace could resume the source.")
+    check(scan(reset + 2, 0, reset + 604800, "fixture") == "resumed", "Source did not resume.")
+    check(poll(owner, tid, "completed")["id"] != first, "Missing source continuation.")
+    scan(reset + 3, 1, reset + 604800, "fixture")
+    check(not owner_api.effects and source_api.effects == ["turn/interrupt", "thread/resume", "turn/start"],
+          "Cross-home control was duplicated or misrouted.")
+    print("PASS: cross-home watch → wrong workspace blocked → owner at 95% interrupted "
+          "→ wrong workspace still blocked → same source resumed once after reset.")
 
 
 def exercise(home, executable, model):
@@ -196,6 +254,7 @@ def exercise(home, executable, model):
         check(watch.get("reviewID"), "Missing review at the next limit.")
         print("PASS: acknowledged auto-resume → local HTTP 429 → no review at 95% "
               "→ flagged at the next 100%.")
+        exercise_source(home, model, owner, watcher, tid)
 
 
 def main():

@@ -10,7 +10,7 @@ LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the s
 <img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
 </p>
 
-**Experimental v0.5.1 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.6.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 
@@ -47,11 +47,13 @@ Right-click or Control-click the moon for **Open Settings**, **Check for Updates
 
 For another Codex account, choose **+ → Codex**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
 
-### Where are my earlier sessions?
+### Watch an earlier session in another Codex home
 
-Each Codex home has its own local history. If you used an account in another window before adding a dedicated profile, open **+ Manage → Other local history**. When the profile has no local sessions, this section also appears on its account tab. You can search these titles and copy a session ID. Only sessions listed by the profile's own Codex server can be watched. For automatic control, start a conversation in that account's shared window.
+1. Choose the account that owns the conversation. In **+ Manage → Other local history**, click **+** beside a session. You can also do this directly on an empty account tab.
+2. Turn on **Auto** for the owning account. Its threshold and resume prompt apply to this watch. Adding a watch never starts an idle or completed conversation.
+3. Use the **original shared Codex window** shown on the row. The same user and workspace must be signed in there. If that window uses a different account, the watch waits. LimitNap never switches accounts or moves the conversation. Keep the source profile's existing binding. Changing the login in that window pauses automatic control for its previous account until you switch back.
 
-LimitNap checks the local `state_5.sqlite` indexes of other configured Codex homes in read-only mode. It shows up to 60 recent top-level sessions whose creator user and workspace IDs both match the verified login. It uses just the ID, name and update time, skips unavailable or incompatible indexes, and never copies the conversations or changes your login.
+LimitNap checks the local `state_5.sqlite` indexes of your other configured Codex homes in read-only mode. It lists up to 60 recent top-level conversations matching both creator IDs. For a watch it remembers the original profile and thread ID, checks the creator again and asks that home's shared server to verify the session before acting. Missing or locked indexes, a different login, or a private server suspend control. Remove the watch before removing or rebinding its source profile.
 
 ## Add instructions for a Codex resume
 

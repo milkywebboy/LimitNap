@@ -58,7 +58,7 @@ struct WatchPicker: View {
                                     Divider()
                                 }
                                 if !group.history.isEmpty {
-                                    HistorySection(entries: group.history)
+                                    HistorySection(model: model, account: group.account, entries: group.history)
                                 }
                             } header: {
                                 accountHeader(group.account)
@@ -98,7 +98,13 @@ struct WatchPicker: View {
             HStack(spacing: 8) {
                 Image(systemName: chat.watched ? "checkmark.circle.fill" : "circle")
                     .foregroundColor(chat.watched ? accent : .secondary)
-                Text(chat.name).lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chat.name).lineLimit(1).truncationMode(.middle)
+                    if let source = chat.sourceLabel {
+                        Text(chat.sourceIssue(owner: account.label) ?? tr("Stored in \(source)", "保存元 \(source)"))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
                 Spacer(minLength: 0)
                 if chat.running {
                     Text(tr("Running", "実行中")).foregroundColor(green).font(.caption.bold())
@@ -115,26 +121,39 @@ struct WatchPicker: View {
 }
 
 struct HistorySection: View {
+    @ObservedObject var model: PanelModel
+    let account: Profile
     let entries: [HistorySession]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Label(tr("Other local history", "別の保存先の履歴"), systemImage: "clock.arrow.circlepath")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(tr("Read only", "読み取り専用")).font(.caption).foregroundStyle(.secondary)
-            }
-            Text(tr("These sessions are in another Codex home. To use Auto, start a session in this account’s shared Codex window.",
-                    "別の場所に保存された会話です。自動制御するには、このアカウントの Codex 共有ウィンドウで会話を始めてください。"))
+            Label(tr("Other local history", "別の保存先の履歴"), systemImage: "clock.arrow.circlepath")
+                .font(.subheadline.weight(.semibold))
+            Text(tr("Add a watch with +. Auto waits until the original shared window uses the same account and workspace as \(account.label).",
+                    "＋で監視に追加できます。保存元の共有画面で \(account.label) と同じアカウント・ワークスペースにログインすると、自動制御が可能になります。"))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5).padding(.bottom, 4)
             ForEach(entries) { entry in
                 HStack(spacing: 8) {
-                    Text(entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
-                    Spacer(minLength: 0)
-                    Text(dateText(entry.updatedAt)).font(.caption).monospacedDigit()
-                        .foregroundStyle(.secondary).fixedSize()
+                    Button {
+                        model.send("watch-history", ["thread": entry.id, "sourceProfile": entry.sourceProfile],
+                                   profile: account.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle").foregroundColor(accent)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.name).lineLimit(1).truncationMode(.middle)
+                                Text(tr("Stored in \(entry.sourceLabel)", "保存元 \(entry.sourceLabel)"))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Text(dateText(entry.updatedAt)).font(.caption).monospacedDigit()
+                                .foregroundStyle(.secondary).fixedSize()
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .disabled(model.busy || model.demo || account.error != nil || account.watched.count >= 30)
+                        .accessibilityLabel(tr("Add to Watched", "監視に追加") + " · " + account.label + " · " + entry.name)
+                        .help(tr("Add to Watched", "監視に追加") + " · " + entry.name)
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(entry.id, forType: .string)

@@ -50,7 +50,24 @@ struct Chat: Identifiable, Decodable {
     var resumePrompt: String?
     var repeatPrompt: Bool?
     var reviewID: String?
+    var sourceProfile: String?
+    var sourceLabel: String?
     var running: Bool { status == "active" }
+    func sourceIssue(owner: String) -> String? {
+        guard sourceProfile != nil else { return nil }
+        let source = sourceLabel ?? tr("Original profile", "保存元")
+        switch reason {
+        case "source-account":
+            return tr("Sign in as \(owner) in \(source)’s shared window", "\(source) の共有画面で \(owner) にログイン")
+        case "source-offline":
+            return tr("Open \(source)’s shared Codex window", "\(source) の Codex 共有画面を開いてください")
+        case "source-missing":
+            return tr("Can’t verify this session in \(source)", "\(source) で会話を確認できません")
+        case "source-conflict":
+            return tr("Already watched by \(source)", "\(source) で監視中です")
+        default: return nil
+        }
+    }
     var detail: String {
         if reviewID != nil { return tr("Resume failed · Review", "再開失敗・要確認") }
         switch reason {
@@ -77,10 +94,11 @@ struct Chat: Identifiable, Decodable {
     }
 }
 
-// A title from a different Codex home is not a controllable thread.
+// A cross-home watch must include the specific profile that stores the session.
 struct HistorySession: Identifiable, Decodable {
     let id, name: String
     let updatedAt: Double
+    let sourceProfile, sourceLabel: String
 }
 
 struct Profile: Identifiable, Decodable {
@@ -203,6 +221,9 @@ final class PanelModel: ObservableObject {
         case "sign-in": return tr("Open this profile in Codex and sign in.", "このプロファイルを開いてログインしてください。")
         case "busy": return tr("Another check is in progress.", "別の処理が実行中です。")
         case "identity-mismatch": return tr("Account changed. Monitoring blocked.", "アカウント変更を検出。監視を保留中です。")
+        case "source-in-use": return tr("Another account watches sessions stored here. Unwatch them first.",
+                                         "別のアカウントがこの保存先の会話を監視中です。先にその監視を解除してください。")
+        case "source-conflict": return tr("This session is already watched in another profile.", "この会話は別のプロファイルで監視中です。")
         case "invalid-home": return tr("Choose a different Codex home.", "別の Codex ホームを指定してください。")
         case "no-account": return tr("Can't verify this account.", "アカウントを確認できません。")
         case "operation-failed": return tr("Operation failed. Check your Codex installation.", "操作に失敗しました。Codex の環境を確認してください。")
@@ -238,9 +259,15 @@ final class PanelModel: ObservableObject {
         if op != "poll" && op != "status" && op != "add" {
             guard let owner = profile ?? selected, let account = profiles.first(where: { $0.id == owner }) else { return nil }
             if account.isClaude && !(op == "remove" || (op == "settings" && Set(values.keys) == ["label"])) { return nil }
-            if ["watch", "unwatch", "stop", "prompt", "reviewed"].contains(op) {
+            if op == "watch-history" {
+                guard let thread = values["thread"] as? String, let source = values["sourceProfile"] as? String,
+                      source != owner, profiles.contains(where: { $0.id == source && !$0.isClaude }),
+                      account.history?.contains(where: { $0.id == thread && $0.sourceProfile == source }) == true,
+                      !account.sessions.contains(where: { $0.id == thread }) else { return nil }
+            } else if ["watch", "unwatch", "stop", "prompt", "reviewed"].contains(op) {
                 guard let thread = values["thread"] as? String,
-                      account.sessions.contains(where: { $0.id == thread }) else { return nil }
+                      let chat = account.sessions.first(where: { $0.id == thread }),
+                      op != "watch" || chat.sourceProfile == nil else { return nil }
             }
             body["profile"] = owner
         }

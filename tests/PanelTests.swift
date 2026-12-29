@@ -44,7 +44,8 @@ struct PanelTests {
         let fixture = """
         [
             {"id":"first","label":"Studio","enabled":false,"threshold":95,"live":true,"windows":[],
-             "sessions":[],"history":[{"id":"past","name":"Older project","updatedAt":1782864000}]},
+             "sessions":[],"history":[{"id":"past","name":"Older project","updatedAt":1782864000,
+                                       "sourceProfile":"second","sourceLabel":"Lab"}]},
             {"id":"second","label":"Lab","enabled":false,"threshold":95,"live":true,"windows":[],
              "sessions":[{"id":"past","name":"Local project","watched":false,"pending":false,"status":"idle"}]}
         ]
@@ -67,7 +68,38 @@ struct PanelTests {
             precondition(model.command(op, ["thread": "past"], profile: "first") == nil)
         }
         precondition(model.command("watch", ["thread": "past"], profile: "second") != nil)
-        print("PASS read-only history decoding, search and separation from session controls")
+        let request = ["thread": "past", "sourceProfile": "second"]
+        let body = model.command("watch-history", request, profile: "first")
+        precondition(body?["profile"] as? String == "first" && body?["sourceProfile"] as? String == "second")
+        precondition(body?["thread"] as? String == "past" && model.selected == nil)
+        precondition(model.command("watch-history", request, profile: "second") == nil)
+        precondition(model.command("watch-history", ["thread": "past"], profile: "first") == nil)
+        precondition(model.command("watch-history", ["thread": "past", "sourceProfile": "first"], profile: "first") == nil)
+        precondition(model.command("watch-history", ["thread": "new", "sourceProfile": "second"], profile: "first") == nil)
+        model.selected = "first"
+        precondition(model.command("watch-history", request, profile: nil)?["profile"] as? String == "first")
+        var owner = profiles[0]
+        owner.history = []
+        var watched = Chat(id: "past", name: "Older project", status: "unknown", watched: true, pending: false,
+                           reason: "source-account", sourceProfile: "second", sourceLabel: "Lab")
+        let issue = watched.sourceIssue(owner: owner.label)!
+        precondition(issue.contains(owner.label) && issue.contains("Lab"))
+        for reason in ["source-missing", "source-conflict", "source-offline"] {
+            watched.reason = reason
+            precondition(watched.sourceIssue(owner: owner.label) != nil)
+        }
+        watched.reason = "waiting-reset"
+        precondition(watched.sourceIssue(owner: owner.label) == nil)
+        owner.sessions = [watched]
+        model.updateProfiles([owner, profiles[1]])
+        model.selected = nil
+        precondition(WatchedSession.ordered(model.profiles).first?.profile.id == "first")
+        precondition(model.command("watch-history", request, profile: "first") == nil)
+        precondition(model.command("watch", ["thread": "past"], profile: "first") == nil)
+        for op in ["unwatch", "prompt", "reviewed", "stop"] {
+            precondition(model.command(op, ["thread": "past"], profile: "first")?["profile"] as? String == "first")
+        }
+        print("PASS cross-home watch selection, source verification and owner controls")
     }
 
     @MainActor static func testReviewBadge() {

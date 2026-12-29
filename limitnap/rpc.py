@@ -197,7 +197,7 @@ class Codex:
                 if shared:
                     self._wire.upgrade(time.monotonic() + 3)
                 hello = self.call("initialize", {
-                    "clientInfo": {"name": "limitnap", "title": "LimitNap", "version": "0.5.1"},
+                    "clientInfo": {"name": "limitnap", "title": "LimitNap", "version": "0.6.0"},
                     "capabilities": {"experimentalApi": True},
                 }, timeout=5)
                 peer_home = hello.get("codexHome")

@@ -9,7 +9,7 @@ import tempfile
 import time
 import uuid
 
-from .history import other_history
+from .history import other_history, owns_thread
 from .policy import at_limit, decide, windows
 from .rpc import Codex, RPCError, RPCRejected, find_codex
 
@@ -74,6 +74,9 @@ def identity(api):
     limits = api.call("account/rateLimits/read")
     if not limits.get("accountId"):
         raise StateError("no-account")
+    routing = data.get("workspaceRouting") or {}
+    if routing.get("chatgptAccountId") and routing["chatgptAccountId"] != limits["accountId"]:
+        raise StateError("identity-mismatch")
     return (data["userId"], limits["accountId"]), account, limits
 
 
@@ -86,6 +89,7 @@ def thread_list(api, ids=None):
         params["includedThreadIds"] = list(ids)
     rows = api.call("thread/list", params)["data"]
     return {t["id"]: t for t in rows if not t.get("parentThreadId") and not t.get("ephemeral")
+            and not t.get("attachedToThreadId") and not t.get("archived")
             and (ids is None or t["id"] in ids) and t.get("modelProvider") == "openai"}
 
 
@@ -160,7 +164,7 @@ def observe_resume(watch, last, limits):
         watch["reviewID"] = uuid.uuid4().hex
 
 
-def apply_action(api, binding, watch, decision, save):
+def apply_action(api, binding, watch, decision, save, validate=None):
     """Revalidate after disk/network delays. Journal before any ambiguous send."""
     tid = watch["id"]
     action, job = decision.action, decision.job
@@ -174,8 +178,12 @@ def apply_action(api, binding, watch, decision, save):
         before = decide(initial, inspect(api, tid), watch.get("job"), binding["threshold"])
         if before.action != "resume":
             return "state-changed"
+        if validate:
+            validate(tid)
         try:
-            api.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+            loaded = api.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+            if (loaded.get("thread") or {}).get("id") != tid:
+                return "thread-changed"
         except RPCRejected:
             # Loading history did not send a message. Keep the pending job.
             watch.pop("reviewID", None)
@@ -188,6 +196,8 @@ def apply_action(api, binding, watch, decision, save):
     check = decide(limits, inspect(api, tid), watch.get("job"), binding["threshold"])
     if check.action != action or not check.job or check.job["turnId"] != turn:
         return "state-changed"
+    if validate:
+        validate(tid)
 
     # A crash after dispatch must never send another continuation on restart.
     if action == "resume":
@@ -239,7 +249,7 @@ def apply_action(api, binding, watch, decision, save):
     return "verify"
 
 
-def tick(api, binding, limits, watch, save, mutate):
+def tick(api, binding, limits, watch, save, mutate, validate=None):
     if watch.get("uncertain"):
         return "verify"
     thread = inspect(api, watch["id"])
@@ -264,7 +274,7 @@ def tick(api, binding, limits, watch, save, mutate):
             return "read-only"
         if d.action == "resume" and watch.get("at", 0) + 60 > time.time():
             return "cooldown"
-        result = apply_action(api, binding, watch, d, save)
+        result = apply_action(api, binding, watch, d, save, validate)
         if result != "resumed":
             forget_confirmation(watch)
         return result
@@ -314,7 +324,7 @@ def card(p):
                 threshold=p["threshold"], live=False, windows=[], sessions=[], error=None)
 
 
-def monitored(p, rows, reasons):
+def monitored(p, rows, reasons, sources):
     out = []
     for tid, w in p["watches"].items():
         job = w.get("job") or {}
@@ -324,11 +334,96 @@ def monitored(p, rows, reasons):
                         reason=reasons.get(tid, "offline"), eta=job.get("resetAt"),
                         resumePrompt=w.get("resumePrompt"), repeatPrompt=w.get("repeatPrompt", False),
                         pending=bool(job), last=w.get("last"), at=w.get("at"),
-                        reviewID=w.get("reviewID")))
+                        reviewID=w.get("reviewID"), sourceProfile=w.get("sourceProfile"),
+                        sourceLabel=sources.get(w.get("sourceProfile"), {}).get("label")))
     return out
 
 
-def scan(p, command, save, client=Codex, root=ROOT):
+def connect(client, profile):
+    options = {"socket_path": profile["socket"]} if profile.get("socket") else {}
+    return client(profile["home"], **options)
+
+
+def stop_watch(api, p, tid, save, validate=None):
+    if not api.live or tid not in p["watches"] or tid not in thread_list(api, [tid]):
+        raise StateError("read-only")
+    current, _, _ = identity(api)
+    thread = inspect(api, tid)
+    last = (thread["turns"] or [{}])[0]
+    if (list(current) != p["identity"] or thread["status"]["type"] != "active"
+            or last.get("status") != "inProgress" or thread["requests"]
+            or thread["status"].get("activeFlags")):
+        raise StateError("state-changed")
+    if validate:
+        validate(tid)
+    # A manual stop disarms this session before making the request.
+    p["watches"].pop(tid)
+    save()
+    api.call("turn/interrupt", {"threadId": tid, "turnId": last["id"]})
+
+
+def watch_source(owner_api, p, source, watches, command, client, rows, reasons, save):
+    """Use the original shared server with the watch owner's policy and identity."""
+    def hold(tid, reason):
+        forget_confirmation(watches[tid])
+        reasons[tid] = reason
+
+    remaining = set(watches)
+    for tid in watches:
+        if not source or not owns_thread(source, p["identity"], tid):
+            hold(tid, "source-missing")
+        elif tid in source["watches"]:
+            hold(tid, "source-conflict")
+        else:
+            continue
+        remaining.remove(tid)
+    if not remaining:
+        return
+    try:
+        with connect(client, source) as api:
+            if not api.live:
+                raise StateError("source-offline")
+            who, _, limits = identity(api)
+            if list(who) != p["identity"]:
+                raise StateError("source-account")
+            visible = thread_list(api, remaining)
+
+            def validate(tid):
+                # The two windows can change logins independently while polling.
+                if tid not in thread_list(api, [tid]) or not owns_thread(source, who, tid):
+                    raise StateError("source-missing")
+                if identity(owner_api)[0] != who or identity(api)[0] != who:
+                    raise StateError("source-account")
+
+            for tid in sorted(remaining):
+                try:
+                    if tid not in visible:
+                        raise StateError("source-missing")
+                    rows[tid] = visible[tid]
+                    if command.get("op") == "stop" and command.get("thread") == tid:
+                        stop_watch(api, p, tid, save, validate)
+                        rows.pop(tid, None)
+                    else:
+                        mutate = p["enabled"] and command.get("op") == "poll"
+                        reasons[tid] = tick(api, p, limits, watches[tid], save, mutate, validate)
+                except (RPCError, StateError, KeyError, ValueError) as exc:
+                    if command.get("op") == "stop" and command.get("thread") == tid:
+                        raise
+                    if str(exc) in ("source-account", "sign-in", "identity-mismatch"):
+                        raise StateError("source-account") from exc
+                    reason = "source-missing" if str(exc) == "source-missing" else "inspect-failed"
+                    hold(tid, "verify" if watches[tid].get("uncertain") else reason)
+                remaining.remove(tid)
+    except (RPCError, StateError, KeyError, ValueError, OSError) as exc:
+        if command.get("op") == "stop" and command.get("thread") in remaining:
+            raise StateError("state-changed") from exc
+        reason = str(exc) if isinstance(exc, StateError) and str(exc).startswith("source-") else "source-offline"
+        for tid in remaining:
+            hold(tid, "verify" if watches[tid].get("uncertain") else reason)
+
+
+def scan(p, command, save, client=Codex, root=ROOT, sources=None):
+    sources = sources or {}
     result, reasons, rows = card(p), {}, {}
     if result["provider"] == "claude":
         from . import claude
@@ -339,8 +434,7 @@ def scan(p, command, save, client=Codex, root=ROOT):
         return dict(result, enabled=False, error="invalid-profile")
     op = command.get("op", "status")
     try:
-        options = {"socket_path": p["socket"]} if p.get("socket") else {}
-        with client(p["home"], **options) as api:
+        with connect(client, p) as api:
             result["live"] = api.live
             who, account, limits = identity(api)
             if "identity" not in p:
@@ -351,31 +445,44 @@ def scan(p, command, save, client=Codex, root=ROOT):
             result.update(live=api.live, email=account.get("email"), windows=windows(limits),
                           workspace=account.get("workspaceName"), checked=int(time.time()))
             rows = thread_list(api)
-            missing = set(p["watches"]) - set(rows)
+            local = {tid for tid, w in p["watches"].items() if "sourceProfile" not in w}
+            missing = local - set(rows)
             if missing:
                 rows.update(thread_list(api, missing))
+            if op == "watch-history":
+                tid = command["thread"]
+                source = sources.get(command.get("sourceProfile"))
+                if (not source or tid in p["watches"] or len(p["watches"]) >= 30
+                        or tid in rows or not owns_thread(source, who, tid)
+                        or tid in thread_list(api, [tid])):
+                    raise StateError("not-listed")
+                if tid in source["watches"] or any(
+                        a["watches"].get(tid, {}).get("sourceProfile") == source["id"]
+                        for a in sources.values()):
+                    raise StateError("source-conflict")
+                entry = next((r for r in other_history(sources.values(), who, rows)
+                              if r["id"] == tid and r["sourceProfile"] == source["id"]), None)
+                if not entry or identity(api)[0] != who:
+                    raise StateError("state-changed")
+                p["watches"][tid] = dict(id=tid, name=entry["name"], sourceProfile=source["id"])
+                save()
             if op == "watch":
                 tid = command["thread"]
-                if tid not in rows or len(p["watches"]) >= 30:
+                if (tid not in rows or len(p["watches"]) >= 30
+                        or any(a["watches"].get(tid, {}).get("sourceProfile") == p["id"]
+                               for a in sources.values())):
                     raise StateError("not-listed")
                 p["watches"].setdefault(tid, dict(id=tid, name=title(rows[tid])))
                 save()
-            if op == "stop":
-                tid = command["thread"]
-                if not api.live or tid not in rows or tid not in p["watches"]:
-                    raise StateError("read-only")
-                current, _, _ = identity(api)
-                thread = inspect(api, tid)
-                last = (thread["turns"] or [{}])[0]
-                if (current != who or thread["status"]["type"] != "active"
-                        or last.get("status") != "inProgress" or thread["requests"]
-                        or thread["status"].get("activeFlags")):
-                    raise StateError("state-changed")
-                # A manual stop disarms this session before making the request.
-                p["watches"].pop(tid)
-                save()
-                api.call("turn/interrupt", {"threadId": tid, "turnId": last["id"]})
+            if op == "stop" and "sourceProfile" not in p["watches"].get(command["thread"], {}):
+                stop_watch(api, p, command["thread"], save)
+            groups = {}
             for tid, w in p["watches"].items():
+                if "sourceProfile" in w:
+                    # Even an identical UUID at the local home is not our target.
+                    rows.pop(tid, None)
+                    groups.setdefault(w["sourceProfile"], {})[tid] = w
+                    continue
                 if tid not in rows:
                     forget_confirmation(w)
                     reasons[tid] = "not-listed"
@@ -387,6 +494,8 @@ def scan(p, command, save, client=Codex, root=ROOT):
                     reasons[tid] = "verify" if w.get("uncertain") else "inspect-failed"
                     if isinstance(exc, RPCError):
                         result["error"] = str(exc)
+            for sid, watches in groups.items():
+                watch_source(api, p, sources.get(sid), watches, command, client, rows, reasons, save)
             save()
     except (StateError, RPCError) as exc:
         result.update(error=str(exc), live=False)
@@ -397,10 +506,13 @@ def scan(p, command, save, client=Codex, root=ROOT):
             forget_confirmation(w)
         with contextlib.suppress(OSError):
             save()
-    result["sessions"] = monitored(p, rows, reasons)
+    result["sessions"] = monitored(p, rows, reasons, sources)
     result["sessions"] += [dict(id=tid, name=title(t), watched=False,
                                status=t["status"]["type"], pending=False)
                            for tid, t in rows.items() if tid not in p["watches"]]
+    if result.get("checked") and not result["error"] and sources:
+        result["history"] = other_history(sources.values(), p["identity"],
+                                          {row["id"] for row in result["sessions"]})
     return result
 
 
@@ -430,6 +542,9 @@ def run(command, store=None, client=Codex):
         elif op not in ("poll", "status"):
             if p is None:
                 raise StateError("unknown-profile")
+            if op in ("remove", "rebind") and any(
+                    w.get("sourceProfile") == key for a in profiles for w in a["watches"].values()):
+                raise StateError("source-in-use")
             if p.get("provider", "codex") != "codex":
                 if op not in ("remove", "settings") or "enabled" in command or "threshold" in command:
                     raise StateError("read-only")
@@ -462,19 +577,14 @@ def run(command, store=None, client=Codex):
             elif op == "rebind" and not p["enabled"]:
                 p.pop("identity", None)
                 p["watches"].clear()
-            elif op not in ("watch", "stop"):
+            elif op not in ("watch", "watch-history", "stop"):
                 raise StateError("invalid-command")
         save = lambda: store.save(state)
         save()
-        results = [scan(a, command if op == "poll" or a is p else {}, save, client, store.root)
-                   for a in profiles]
-        # Resolve historical titles only after all account-scoped operations.
-        # Keep them out of both the action path and the persisted state.
-        homes = {a["home"] for a in profiles if a.get("provider", "codex") == "codex"}
-        for account, result in zip(profiles, results):
-            if (result["provider"] == "codex" and result.get("checked")
-                    and not result.get("error") and len(homes) > 1):
-                result["history"] = other_history(
-                    homes - {account["home"]}, account.get("identity"),
-                    {row["id"] for row in result["sessions"]})
+        results = []
+        for account in profiles:
+            sources = {a["id"]: a for a in profiles if a is not account
+                       and a["home"] != account["home"] and a.get("provider", "codex") == "codex"}
+            request = command if op == "poll" or account is p else {}
+            results.append(scan(account, request, save, client, store.root, sources))
         return {"profiles": results, "selected": p["id"] if p and p in profiles else None}

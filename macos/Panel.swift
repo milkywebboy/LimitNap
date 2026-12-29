@@ -308,7 +308,7 @@ struct Panel: View {
             }.padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 8)
             if p.sessions.isEmpty, let history = p.history, !history.isEmpty {
                 ScrollView {
-                    HistorySection(entries: history).padding(.horizontal, 20)
+                    HistorySection(model: model, account: p, entries: history).padding(.horizontal, 20)
                 }
             } else if p.watched.isEmpty {
                 Spacer()
@@ -363,7 +363,12 @@ struct Panel: View {
     }
 
     private func row(_ c: Chat, profile p: Profile, showAccount: Bool = false) -> some View {
-        HStack(spacing: 10) {
+        let issue = c.sourceIssue(owner: p.label)
+        let help = c.sourceLabel.map { source in
+            tr("Auto waits for the same account and workspace as \(p.label) in \(source)’s shared Codex window.",
+               "自動制御には \(source) の Codex 共有画面で \(p.label) と同じアカウント・ワークスペースへのログインが必要です。")
+        }
+        return HStack(spacing: 10) {
             let tint: Color = c.pending ? accent : c.running ? green : .secondary
             if c.reviewID != nil {
                 Button {
@@ -388,13 +393,21 @@ struct Panel: View {
                             .lineLimit(1).frame(maxWidth: 100, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                HStack(spacing: 6) {
-                    Text(c.detail)
-                    if c.pending && !["confirming-reset", "ready-resume", "cooldown"].contains(c.reason ?? ""), let eta = c.eta {
-                        Text("·")
-                        Text(tr("Est. ", "再開見込 ") + dateText(eta)).monospacedDigit()
-                    }
-                }.foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                if let issue {
+                    Text(issue).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 6) {
+                        Text(c.detail)
+                        if c.pending && !["confirming-reset", "ready-resume", "cooldown"].contains(c.reason ?? ""), let eta = c.eta {
+                            Text("·")
+                            Text(tr("Est. ", "再開見込 ") + dateText(eta)).monospacedDigit()
+                        } else if let source = c.sourceLabel {
+                            Text("·")
+                            Text(tr("Stored in \(source)", "保存元 \(source)")).truncationMode(.tail)
+                        }
+                    }.foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                }
             }
             Spacer()
             Button {
@@ -412,7 +425,7 @@ struct Panel: View {
                 Button(tr("Resume prompt…", "再開時のプロンプト…")) {
                     editPrompt(c, profile: p)
                 }.disabled(c.reason == "verify")
-                if p.id == "default" {
+                if p.id == "default" && c.sourceProfile == nil {
                     Button(tr("Open in Codex", "Codex で開く")) {
                         if UUID(uuidString:c.id) != nil, let url = URL(string: "codex://threads/" + c.id) {
                             NSWorkspace.shared.open(url)
@@ -423,7 +436,7 @@ struct Panel: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(c.id, forType:.string)
                 }
-                if c.running && p.live {
+                if c.running && issue == nil && (p.live || c.sourceProfile != nil) {
                     Button(tr("Stop and unwatch…", "停止して監視から外す…")) { ask("stop", c.id, profile: p.id) }
                 }
                 Button(c.pending ? tr("Cancel resume and unwatch", "再開予約と監視を解除") : tr("Unwatch", "監視を解除")) {
@@ -432,7 +445,7 @@ struct Panel: View {
             } label: {Image(systemName:"ellipsis.circle").font(.title3)}
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 26)
                 .disabled(model.busy || model.demo)
-        }.padding(.vertical, 10).help(c.name)
+        }.padding(.vertical, 10).help([c.name, issue, help].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func editPrompt(_ c: Chat, profile p: Profile) {
