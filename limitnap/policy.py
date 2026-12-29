@@ -20,6 +20,8 @@ class Decision:
 
 _CODES = ("usageLimitExceeded", "rateLimitExceeded")
 _SLOTS = ("primary", "secondary")
+_MIN_CONFIRM_SECONDS = 10
+_MAX_CONFIRM_SECONDS = 120
 
 
 def _number(x):
@@ -62,30 +64,68 @@ def _duration(window):
     return value if _number(value) and value > 0 else None
 
 
+def _clear_probe(job):
+    if not job or "earlyReset" not in job:
+        return job
+    clean = dict(job)
+    del clean["earlyReset"]
+    return clean
+
+
 def _record(job, blocking):
     # Other sessions can consume the second window while we wait for the first.
     # Never shorten an existing deadline on a delayed or out-of-order reading.
     deadlines = dict(job.get("deadlines", {}))
+    blocked = dict(job.get("blockedUsage", {}))
+    durations = dict(job.get("durations", {}))
     for key, window in blocking.items():
         deadlines[key] = max(_reset(window) or 0, deadlines.get(key) or 0) or None
+        blocked[key] = window["usedPercent"]
+        durations.setdefault(key, _duration(window))
     eta = max(deadlines.values()) if deadlines and all(deadlines.values()) else None
-    return dict(job, deadlines=deadlines, resetAt=eta)
+    return dict(_clear_probe(job), deadlines=deadlines, resetAt=eta,
+                blockedUsage=blocked, durations=durations)
 
 
-def _recovered(job, current, now):
-    # A stale cached "allowed" response or a locally elapsed timer alone cannot
-    # trigger a new turn. Require positive evidence from every blocked window.
+def _recovery(job, current, now):
+    # An ordinary rollover has a new, future deadline after the old one expired.
+    # An early reset has no reliable event ID. Require a large usage drop and
+    # two consistent readings from separate scans before accepting it.
+    wait = Decision("wait", "waiting-reset", _clear_probe(job))
     if not job.get("deadlines") or not job.get("durations"):
-        return False
+        return wait
     for key, duration in job["durations"].items():
         if key not in current or _duration(current[key]) != duration:
-            return False
+            return wait
+    early = {}
     for key, deadline in job["deadlines"].items():
-        if not deadline or now < deadline:
-            return False
-        if (_reset(current.get(key, {})) or 0) <= now:
-            return False
-    return True
+        if not deadline or key not in current:
+            return wait
+        window = current[key]
+        reset = _reset(window)
+        if deadline <= now and reset and reset > now:
+            continue
+        used = window["usedPercent"]
+        # Older jobs lack a baseline. Only a completely empty window qualifies.
+        prior = job.get("blockedUsage", {}).get(key, 0)
+        if not job["durations"].get(key) or used > 5 or used > prior / 4:
+            return wait
+        # A fresh unused window may have an explicit null until first use.
+        # Missing fields, expired deadlines and time moving backwards are unsafe.
+        unused = used == 0 and "resetsAt" in window and window["resetsAt"] is None
+        if not unused and (not reset or reset <= now or reset < deadline):
+            return wait
+        early[key] = reset
+
+    if early:
+        probe = job.get("earlyReset", {})
+        seen = probe.get("at")
+        if (probe.get("windows") != early or not _number(seen)
+                or not 0 <= now - seen <= _MAX_CONFIRM_SECONDS):
+            probe = {"at": now, "windows": early}
+        if now - probe["at"] < _MIN_CONFIRM_SECONDS:
+            return Decision("wait", "confirming-reset", dict(job, earlyReset=probe))
+    return Decision("resume", "quota-restored", job)
 
 
 def _quota_failure(turn):
@@ -114,7 +154,7 @@ def decide(limits, thread, job=None, threshold=95, now=None):
     """Choose a single action from a fresh quota reading and latest turn."""
     now = time.time() if now is None else now
     if not _number(threshold) or not 0 < threshold <= 100:
-        return Decision("review", "invalid-policy", job)
+        return Decision("review", "invalid-policy", _clear_probe(job))
 
     account = limits.get("accountId")
     tid = thread.get("id")
@@ -122,11 +162,11 @@ def decide(limits, thread, job=None, threshold=95, now=None):
             or (thread.get("accountId") and thread["accountId"] != account)
             or (job is not None and (job.get("accountId") != account
                                      or job.get("threadId") != tid))):
-        return Decision("review", "identity-mismatch", job)
+        return Decision("review", "identity-mismatch", _clear_probe(job))
 
     turns = thread.get("turns") or []
     if not turns or not isinstance(turns[-1], dict) or not turns[-1].get("id"):
-        return Decision("review", "thread-changed", job) if job else Decision("idle", "inactive")
+        return Decision("review", "thread-changed", _clear_probe(job)) if job else Decision("idle", "inactive")
     turn = turns[-1]
     if job and turn["id"] != job.get("turnId"):
         return Decision("clear", "new-turn")
@@ -137,18 +177,18 @@ def decide(limits, thread, job=None, threshold=95, now=None):
     # latest structured quota failure authorizes treating that state as stopped.
     stopped = state in ("idle", "notLoaded") or (state == "systemError" and _quota_failure(turn))
     if (not stopped and state != "active") or thread.get("archived"):
-        return Decision("review", "thread-changed", job)
+        return Decision("review", "thread-changed", _clear_probe(job))
     if status.get("activeFlags") or thread.get("requests"):
-        return Decision("review" if job else "idle", "pending-input", job)
+        return Decision("review" if job else "idle", "pending-input", _clear_probe(job))
     goal = thread.get("goal")
     if goal is not None and (not isinstance(goal, dict) or goal.get("status") != "active"):
-        return Decision("review" if job or _quota_failure(turn) else "idle", "goal-paused", job)
+        return Decision("review" if job or _quota_failure(turn) else "idle", "goal-paused", _clear_probe(job))
 
     bucket = _snapshot(limits)
     current = dict(_readings(bucket))
     blocking = {k: w for k, w in current.items() if w["usedPercent"] >= threshold}
     if not current or any(bucket.get(k) is not None and k not in current for k in _SLOTS):
-        return Decision("wait" if job else "review", "usage-unavailable", job)
+        return Decision("wait" if job else "review", "usage-unavailable", _clear_probe(job))
 
     if job is None:
         if state == "active" and turn.get("status") == "inProgress":
@@ -181,12 +221,10 @@ def decide(limits, thread, job=None, threshold=95, now=None):
     if (not unchanged or not stopped
             or job.get("hasGoal") != (goal is not None)
             or (goal and goal.get("createdAt") != job.get("goalCreatedAt"))):
-        return Decision("review", "thread-changed", job)
+        return Decision("review", "thread-changed", _clear_probe(job))
     if blocking:
         return Decision("wait", "waiting-reset", _record(job, blocking))
     if (limits.get("ordinaryUsageAllowed") is not True
             or bucket.get("spendControlReached") is True or bucket.get("rateLimitReachedType")):
-        return Decision("wait", "usage-blocked", job)
-    if not _recovered(job, current, now):
-        return Decision("wait", "waiting-reset", job)
-    return Decision("resume", "quota-restored", job)
+        return Decision("wait", "usage-blocked", _clear_probe(job))
+    return _recovery(job, current, now)

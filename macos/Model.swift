@@ -47,6 +47,8 @@ struct Chat: Identifiable, Decodable {
     var eta: Double?
     var last: String?
     var at: Double?
+    var resumePrompt: String?
+    var repeatPrompt: Bool?
     var running: Bool { status == "active" }
     var detail: String {
         switch reason {
@@ -59,6 +61,7 @@ struct Chat: Identifiable, Decodable {
         case "ready-resume": return tr("Ready to resume", "再開可能")
         case "read-only": return tr("Shared server required", "共有接続が必要")
         case "limit-reached", "waiting-reset", "cooldown": return tr("Waiting for reset", "リセット待ち")
+        case "confirming-reset": return tr("Confirming reset", "利用枠の回復を確認中")
         case "usage-blocked": return tr("No included usage", "利用枠の回復待ち")
         case "not-listed", "identity-mismatch", "unverified-limit", "thread-changed",
              "state-changed", "offline", "usage-unavailable", "inspect-failed":
@@ -82,6 +85,8 @@ struct Profile: Identifiable, Decodable {
     var workspace: String?
     var error: String?
     var checked: Double?
+    var provider: String?
+    var isClaude: Bool { provider == "claude" }
     var watched: [Chat] { sessions.filter(\.watched) }
     var display: String {
         if let email = email {
@@ -116,10 +121,10 @@ struct WatchedSession: Identifiable {
     }
 }
 
-func dateText(_ timestamp: Double?, short: Bool = false) -> String {
+func dateText(_ timestamp: Double?) -> String {
     guard let timestamp else { return "—" }
     let df = DateFormatter()
-    df.dateFormat = short ? "HH:mm" : "M/d HH:mm"
+    df.dateFormat = "M/d HH:mm"
     return df.string(from: Date(timeIntervalSince1970: timestamp))
 }
 
@@ -154,19 +159,23 @@ final class PanelModel: ObservableObject {
                 Profile(id: "default", label: "Studio", enabled: true, threshold: 95, live: true,
                         windows: [WindowUsage(usedPercent: 96, windowDurationMins: 10080, resetsAt: t + 28800)],
                         sessions: [
-                            Chat(id: "app", name: tr("Polish the settings panel", "設定画面の仕上げ"), status: "idle", watched: true, pending: true, reason: "waiting-reset", eta: t + 28800),
+                            Chat(id: "app", name: tr("Polish the settings panel", "設定画面の仕上げ"), status: "idle", watched: true, pending: true, reason: "waiting-reset", eta: t + 28800, resumePrompt: tr("Run the UI tests.", "UI テストを実行してください。")),
                             Chat(id: "api", name: tr("Add API integration tests", "API結合テストの追加"), status: "idle", watched: true, pending: true, reason: "limit-reached", eta: t + 28800),
                             Chat(id: "test", name: tr("Review the migration", "マイグレーションのレビュー"), status: "idle", watched: true, pending: false)
                         ], email: "studio@example.com", checked: t),
-                Profile(id: "other", label: "Personal", enabled: true, threshold: 95, live: true,
+                Profile(id: "other", label: "Personal", enabled: false, threshold: 95, live: false,
                         windows: [WindowUsage(usedPercent: 41, windowDurationMins: 300, resetsAt: t+5000)],
-                        sessions: [Chat(id: "cli", name: tr("Build the CLI", "CLI の実装"), status: "active", watched: true, pending: false)], checked: t)
+                        sessions: [], checked: t, provider: "claude")
             ]
         }
     }
 
     func message(_ text: String?) -> String {
         switch text {
+        case "claude-no-usage": return tr("Waiting for Claude Code usage data.", "Claude Code の利用状況を待っています。")
+        case "claude-stale": return tr("Waiting for a fresh usage update.", "新しい利用状況を待っています。")
+        case "invalid-prompt": return tr("Use 4,000 characters or fewer.", "4,000 文字以内で入力してください。")
+        case "not-listed", "state-changed": return tr("The session changed. Check it before retrying.", "会話の状態が変わりました。再度確認してください。")
         case "sign-in": return tr("Open this profile in Codex and sign in.", "このプロファイルを開いてログインしてください。")
         case "busy": return tr("Another check is in progress.", "別の処理が実行中です。")
         case "identity-mismatch": return tr("Account changed. Monitoring blocked.", "アカウント変更を検出。監視を保留中です。")
@@ -197,7 +206,8 @@ final class PanelModel: ObservableObject {
         var body = values
         body["op"] = op
         if op != "poll" && op != "status" && op != "add" {
-            guard let owner = profile ?? selected, profiles.contains(where: { $0.id == owner }) else { return nil }
+            guard let owner = profile ?? selected, let account = profiles.first(where: { $0.id == owner }) else { return nil }
+            if account.isClaude && !(op == "remove" || (op == "settings" && Set(values.keys) == ["label"])) { return nil }
             body["profile"] = owner
         }
         return body

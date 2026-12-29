@@ -23,9 +23,9 @@ class StateError(Exception):
     pass
 
 
-def profile(key, home, label):
+def profile(key, home, label, provider="codex"):
     return dict(id=key, home=str(Path(home).expanduser().resolve()), label=label,
-                threshold=95, enabled=False, watches={})
+                provider=provider, threshold=95, enabled=False, watches={})
 
 
 def default_state():
@@ -107,6 +107,31 @@ def title(t):
     return " ".join((t.get("name") or "").split())[:100] or "Session " + t["id"][-8:]
 
 
+def set_prompt(watch, text, repeat):
+    if (not isinstance(text, str) or len(text) > 4000 or "\0" in text
+            or type(repeat) is not bool):
+        raise StateError("invalid-prompt")
+    if watch.get("uncertain"):
+        raise StateError("state-changed")
+    if text.strip():
+        watch.update(resumePrompt=text, repeatPrompt=repeat)
+    else:
+        watch.pop("resumePrompt", None)
+        watch.pop("repeatPrompt", None)
+
+
+def continuation(watch):
+    prompt = watch.get("resumePrompt")
+    if not prompt:
+        return CONTINUE
+    return CONTINUE + "\n\nAdditional instructions for this continuation:\n" + prompt
+
+
+def forget_confirmation(watch):
+    if watch.get("job"):
+        watch["job"].pop("earlyReset", None)
+
+
 def apply_action(api, binding, watch, decision, save):
     """Revalidate after disk/network delays. Journal before any ambiguous send."""
     tid = watch["id"]
@@ -148,13 +173,15 @@ def apply_action(api, binding, watch, decision, save):
     else:
         r = api.call("turn/start", {
             "threadId": tid,
-            "input": [{"type": "text", "text": CONTINUE, "text_elements": []}],
+            "input": [{"type": "text", "text": continuation(watch), "text_elements": []}],
         })
         new = r.get("turn") or {}
         if new.get("id") and new["id"] != turn and new.get("status") in ("inProgress", "completed"):
             watch.update(last="resumed", at=int(time.time()), lastResumed=turn)
             watch.pop("job", None)
             del watch["uncertain"]
+            if not watch.get("repeatPrompt"):
+                set_prompt(watch, "", False)
             save()
             return "resumed"
     return "verify"
@@ -170,6 +197,11 @@ def tick(api, binding, limits, watch, save, mutate):
     d = decide(limits, thread, watch.get("job"), binding["threshold"])
     if d.action == "clear":
         watch.pop("job", None)
+        # A manual continuation supersedes the pending turn and its one-off instruction.
+        if not watch.get("repeatPrompt"):
+            set_prompt(watch, "", False)
+    if d.action == "review":
+        forget_confirmation(watch)
     if d.action == "wait" and d.job:
         watch["job"] = d.job
     if d.action in ("interrupt", "resume"):
@@ -179,7 +211,10 @@ def tick(api, binding, limits, watch, save, mutate):
             return "read-only"
         if d.action == "resume" and watch.get("at", 0) + 60 > time.time():
             return "cooldown"
-        return apply_action(api, binding, watch, d, save)
+        result = apply_action(api, binding, watch, d, save)
+        if result != "resumed":
+            forget_confirmation(watch)
+        return result
     if last.get("status") == "inProgress" and thread["status"]["type"] == "notLoaded":
         return "private-turn"
     return d.reason
@@ -219,6 +254,7 @@ def start_desktop(p, root):
 
 def card(p):
     return dict(id=p["id"], label=p["label"], enabled=p["enabled"],
+                provider=p.get("provider", "codex"),
                 threshold=p["threshold"], live=False, windows=[], sessions=[], error=None)
 
 
@@ -230,12 +266,20 @@ def monitored(p, rows, reasons):
         out.append(dict(id=tid, name=title(t) if t else w["name"], watched=True,
                         status=(t.get("status") or {}).get("type", "unknown"),
                         reason=reasons.get(tid, "offline"), eta=job.get("resetAt"),
+                        resumePrompt=w.get("resumePrompt"), repeatPrompt=w.get("repeatPrompt", False),
                         pending=bool(job), last=w.get("last"), at=w.get("at")))
     return out
 
 
-def scan(p, command, save, client=Codex):
+def scan(p, command, save, client=Codex, root=ROOT):
     result, reasons, rows = card(p), {}, {}
+    if result["provider"] == "claude":
+        from . import claude
+        result.update(claude.read_usage(p["home"], root))
+        result["enabled"] = False
+        return result
+    if result["provider"] != "codex":
+        return dict(result, enabled=False, error="invalid-profile")
     op = command.get("op", "status")
     try:
         options = {"socket_path": p["socket"]} if p.get("socket") else {}
@@ -276,11 +320,13 @@ def scan(p, command, save, client=Codex):
                 api.call("turn/interrupt", {"threadId": tid, "turnId": last["id"]})
             for tid, w in p["watches"].items():
                 if tid not in rows:
+                    forget_confirmation(w)
                     reasons[tid] = "not-listed"
                     continue
                 try:
                     reasons[tid] = tick(api, p, limits, w, save, p["enabled"] and op == "poll")
                 except (RPCError, StateError, ValueError, KeyError) as exc:
+                    forget_confirmation(w)
                     reasons[tid] = "verify" if w.get("uncertain") else "inspect-failed"
                     if isinstance(exc, RPCError):
                         result["error"] = str(exc)
@@ -289,6 +335,11 @@ def scan(p, command, save, client=Codex):
         result.update(error=str(exc), live=False)
     except (KeyError, TypeError, ValueError, OSError):
         result.update(error="unavailable", live=False)
+    if result["error"] and any((w.get("job") or {}).get("earlyReset") for w in p["watches"].values()):
+        for w in p["watches"].values():
+            forget_confirmation(w)
+        with contextlib.suppress(OSError):
+            save()
     result["sessions"] = monitored(p, rows, reasons)
     result["sessions"] += [dict(id=tid, name=title(t), watched=False,
                                status=t["status"]["type"], pending=False)
@@ -304,21 +355,27 @@ def run(command, store=None, client=Codex):
         p = next((x for x in profiles if x["id"] == key), None)
         if op == "add":
             label = command["label"].strip()[:45]
-            if not label or len(profiles) >= 12:
+            provider = command.get("provider", "codex")
+            if not label or len(profiles) >= 12 or provider not in ("codex", "claude"):
                 raise StateError("invalid-profile")
             pid = uuid.uuid4().hex[:10]
             home = command.get("home")
+            if provider == "claude" and not home:
+                home = Path.home() / ".claude"
             if not home:
                 home = store.root / "homes" / pid
                 home.mkdir(mode=0o700, parents=True)
             path = Path(home).expanduser().resolve()
             if not path.is_dir() or any(a["home"] == str(path) for a in profiles):
                 raise StateError("invalid-home")
-            p = profile(pid, path, label)
+            p = profile(pid, path, label, provider)
             profiles.append(p)
         elif op not in ("poll", "status"):
             if p is None:
                 raise StateError("unknown-profile")
+            if p.get("provider", "codex") != "codex":
+                if op not in ("remove", "settings") or "enabled" in command or "threshold" in command:
+                    raise StateError("read-only")
             if op == "settings":
                 if "threshold" in command:
                     if type(command["threshold"]) != int or not 1 <= command["threshold"] <= 100:
@@ -328,6 +385,12 @@ def run(command, store=None, client=Codex):
                     p["label"] = command["label"].strip()[:45]
                 if "enabled" in command:
                     p["enabled"] = command["enabled"] is True
+            elif op == "prompt":
+                watch = p["watches"].get(command.get("thread"))
+                if watch is None:
+                    raise StateError("not-listed")
+                # Save locally. Only a subsequent validated poll may start a turn.
+                set_prompt(watch, command.get("text"), command.get("repeat", False))
             elif op == "unwatch":
                 p["watches"].pop(command["thread"], None)
             elif op == "remove" and key != "default":
@@ -341,6 +404,6 @@ def run(command, store=None, client=Codex):
                 raise StateError("invalid-command")
         save = lambda: store.save(state)
         save()
-        results = [scan(a, command if op == "poll" or a is p else {}, save, client)
+        results = [scan(a, command if op == "poll" or a is p else {}, save, client, store.root)
                    for a in profiles]
         return {"profiles": results, "selected": p["id"] if p and p in profiles else None}

@@ -2,7 +2,7 @@
 
 **Pause Codex before the cap. Pick up the same conversation when your allowance returns.**
 
-LimitNap is an open-source macOS menu bar app for people who run long Codex tasks across work and personal accounts. Choose the sessions to watch, set a usage threshold per account, and see which conversations are waiting for a reset. English and Japanese included.
+LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the sessions to watch, set a usage threshold per account and tell Codex what to do when it resumes. You can also display Claude Code usage. English and Japanese included.
 
 [日本語ガイド](docs/ja.md) · [How recovery works](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
 
@@ -10,7 +10,7 @@ LimitNap is an open-source macOS menu bar app for people who run long Codex task
 <img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
 </p>
 
-**Experimental v0.2.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.3.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 
@@ -33,9 +33,11 @@ dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 
 Click the moon in your menu bar. LimitNap starts on **ALL**, which shows usage for every account and labels each watched session with its account. Pending sessions appear first, ordered by estimated reset time. The number beside the moon is the total waiting to resume.
 
-English is the default. From any tab, open **Settings** (gear) → **Language** and choose **English** or **日本語**. LimitNap saves your choice.
+Account tabs show the provider logo. Smaller usage figures and the removal of the footer leave more room for sessions. Use **+** in the tab bar to add an account.
 
-1. Select an account tab to manage its sessions and pause threshold. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
+English is the default. From any tab, open **Settings** (gear) → **Language** and choose **English**, **日本語** or **System**. LimitNap saves your choice.
+
+1. Select a Codex account tab to manage its sessions and pause threshold. The default profile uses your existing `~/.codex`. Read-only mode can show usage and history. It cannot stop live private turns.
 2. Choose **Open shared Codex**. LimitNap opens a separate ChatGPT window for that profile. Sign in there if prompted. Refresh and check for **Shared**. Run the work you want monitored **in this window**. A normal desktop window can run a separate server even when both windows show identical history. Avoid opening the same active task in both.
 3. Choose **Manage** and select the conversations you want to watch. The picker lists up to 60 recent non-archived OpenAI chats. Each profile supports up to 30 watches.
 4. Under Settings choose your pause percentage (95 by default). Turn **Auto** on for that account only after reviewing permissions. Check the displayed account before enabling it. By default checks run 15 seconds after a monitored scan finishes, otherwise 90 seconds. Leave both apps open and the Mac awake.
@@ -43,17 +45,43 @@ English is the default. From any tab, open **Settings** (gear) → **Language** 
 
 To quit, right-click or Control-click the moon and choose **Quit LimitNap**. Closing the panel keeps monitoring active.
 
-For another account, choose **Add account**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
+For another Codex account, choose **+ → Codex**, enter an alias and create a separate Codex home or select an existing trusted one. Open that profile's shared window and sign in to the corresponding account. LimitNap checks both user and workspace identities. It never moves a task to another account to use its allowance. Account changes block automatic actions until you review them. Removing a profile leaves its local Codex data intact.
+
+## Add instructions for a Codex resume
+
+On a watched session, click the pencil or choose **… → Resume prompt…**. Enter up to 4,000 Unicode code points and click **Save**. LimitNap appends your instructions to the standard continuation when the session resumes. **Avoid secrets. LimitNap saves these instructions locally as plain text.**
+
+By default, the instructions apply only to the next automatic resume. LimitNap clears them when Codex confirms the new turn or if you start a new turn manually while waiting. Select **Use on every resume** to keep them. Choose **Clear → Save** to return to the standard continuation.
 
 ## How recovery works
 
 - LimitNap checks every reported Codex usage window, including a single weekly window. When any reaches the configured threshold, it requests interruption of an active selected turn and verifies the result. An interrupt does not roll back commands or external side effects.
 - Already stopped? Select the session **while the usage window is exhausted**. A latest failed turn with structured `usageLimitExceeded` or `rateLimitExceeded` and supporting quota evidence can be adopted. Old errors found only after a reset require review.
-- The reset time is an estimate. Recovery requires a fresh window, all relevant usage readings below the threshold, the same identity and turn, and explicit permission for ordinary usage from Codex. A timer by itself never triggers a prompt.
-- The app starts a new turn in the original thread with a fixed continuation instruction. This consumes usage and runs with the session’s existing permissions. No approvals are granted. Pending input, queued messages, changed turns and paused Goals prevent automatic continuation. Goal reactivation is outside this release.
+- The reset time is an estimate. Before resuming, LimitNap verifies that every blocked window has recovered, all relevant usage readings are below the threshold, the identity and turn still match, and Codex explicitly allows ordinary usage.
+- **Manual resets** can bring an already pending session back early. For each window that resets early, usage must drop to at most 5% and at most one quarter of the recorded blocking percentage. Its reset time must still be in the future and unchanged or later. At 0% usage, an explicit `resetsAt: null` also qualifies. LimitNap requires two consistent checks 10–120 seconds apart. It never redeems a reset for you.
+- The app starts a new turn in the original thread. This consumes usage and runs with the session’s existing permissions. No approvals are granted. Pending input, queued messages, changed turns and paused Goals prevent automatic continuation. Goal reactivation is outside this release.
 - The app writes a local journal before each interruption or continuation. If the outcome is unclear, check Codex manually before removing and re-adding the watch. This avoids blind retries. A second process cannot update the same journal concurrently.
 
-### Transport and privacy
+## Claude Code
+
+Claude Code support is optional and **display only**. It works independently of Codex. LimitNap cannot pause or resume Claude Code.
+
+Choose **+ → Claude Code** and enter a label. Use the default `~/.claude` or select the existing directory specified by `CLAUDE_CONFIG_DIR`, then click **Add account**.
+
+After `make install`, merge the following field into that directory’s `settings.json`, preserving all existing settings. If you already use a [Claude Code status line](https://code.claude.com/docs/en/statusline), keep it and pass the same JSON input to the command below from your script, discarding the command’s output.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/usr/bin/python3 -I -B \"$HOME/Applications/LimitNap.app/Contents/Resources/limitnap/claude.py\""
+  }
+}
+```
+
+After the first response, Claude Code may report 5-hour and 7-day limits. The adapter caches only the numeric usage percentages, reset times and time of the reading. LimitNap hides readings older than 15 minutes.
+
+## Transport and privacy
 
 The app uses [Codex App Server](https://learn.chatgpt.com/docs/app-server). For a dedicated window, it sets a process-local CLI path to [desktop-bridge](desktop-bridge). The adapter forwards the desktop's JSON lines to its own Codex server over a private Unix socket and preserves the launch arguments apart from the transport. No TCP listener, terminal profile edits or global CLI replacement. A compatible shared daemon is also supported. This integration depends on version-specific desktop startup flags and experimental RPC methods. If the bridge is unavailable, keep Auto off and use the read-only panel.
 
@@ -71,4 +99,4 @@ make preview    # render sample English and Japanese panels
 
 Tested on Apple Silicon, macOS 27.0.1, ChatGPT 26.1218.102019 and Codex CLI 0.180.0-alpha.5.1. The smoke test exercises real interrupt and resume operations plus a simulated HTTP 429. Account identity, quota, clock and model responses are fixtures. Live subscription resets, simultaneous paid accounts and every future desktop version are not covered.
 
-Inspired by [Codex Relay](https://github.com/Ian688/codex-relay) and [CodexBar](https://github.com/steipete/CodexBar). Built with Codex assistance. LimitNap is unaffiliated with OpenAI. [MIT license](LICENSE).
+Inspired by [Codex Relay](https://github.com/Ian688/codex-relay) and [CodexBar](https://github.com/steipete/CodexBar). Built with Codex assistance. LimitNap is unaffiliated with OpenAI or Anthropic. [MIT license](LICENSE) · [Provider logos and attribution](NOTICE).

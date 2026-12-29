@@ -12,11 +12,14 @@ private struct Chip: View {
 }
 
 struct Panel: View {
+    static let size = NSSize(width: 408, height: 524)
     @ObservedObject var model: PanelModel
     @State private var search = ""
     @State private var label = ""
     @State private var confirm = ""
     @State private var target = ""
+    @State private var provider = "codex"
+    @State private var editingPrompt: WatchedSession?
     @State private var activeHome: String?
     @State private var actionProfile: String?
     var p: Profile? { model.current }
@@ -34,24 +37,27 @@ struct Panel: View {
             if !model.error.isEmpty { warning(model.error) }
             if model.page == "add" {
                 addPanel
+            } else if model.page == "prompt", let editingPrompt {
+                ResumePromptEditor(model: model, item: editingPrompt)
             } else if model.page == "settings" {
                 settings(p)
             } else if model.page == "pick", let p {
                 picker(p)
             } else if !model.profiles.isEmpty {
                 accountTabs
-                if let p { home(p) } else { overview }
+                if let p {
+                    if p.isClaude { claudePanel(p) } else { home(p) }
+                } else { overview }
             } else {
                 Spacer()
                 Text(tr("Reading Codex usage…", "利用状況を取得中…")).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                 Spacer()
             }
-            Divider()
-            footer
         }
         .environment(\.locale, Locale(identifier: model.language.japaneseUI ? "ja" : "en"))
         .tint(accent)
-        .frame(width: 408, height: 566)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .onChange(of: model.page) { if $0 != "prompt" { editingPrompt = nil } }
         .background(Color(nsColor: .windowBackgroundColor))
         .alert(isPresented: Binding(get: { !confirm.isEmpty }, set: { if !$0 {confirm = ""} })) {
             let values: [String: (String,String,String)] = [
@@ -92,6 +98,7 @@ struct Panel: View {
                 Button { model.page = "home" } label: {Image(systemName: "chevron.backward").frame(width: 26,height: 26)}
                     .buttonStyle(.plain)
                 Text(model.page == "pick" ? tr("Choose sessions", "監視する会話") :
+                     model.page == "prompt" ? tr("Resume prompt", "再開時のプロンプト") :
                      model.page == "add" ? tr("Add account", "アカウントを追加") :
                         tr("Settings", "設定")).font(.headline)
             }
@@ -113,18 +120,19 @@ struct Panel: View {
             .font(.caption).foregroundColor(.orange).padding(.horizontal, 16).padding(.top, 8)
     }
 
-    private func tab(_ title: String, id: String?, usage: Double? = nil) -> some View {
+    private func tab(_ title: String, id: String?, provider: String? = nil, usage: Double? = nil) -> some View {
         let selected = id == model.selected
         return Button { model.selected = id } label: {
             HStack(spacing: 5) {
+                if let provider { ProviderLogo(provider: provider) }
                 Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: 130)
                     .fixedSize(horizontal: true, vertical: false)
                 if let usage {
-                    Text(String(format: "%.0f%%", usage)).monospacedDigit().opacity(0.85)
+                    Text(String(format: "%.0f%%", usage)).font(.system(size: 10.5, weight: .medium)).monospacedDigit().opacity(0.85)
                 }
             }
             .font(.system(size: 12, weight: .semibold))
-            .padding(.horizontal, 12).frame(height: 30)
+            .padding(.horizontal, 10).frame(height: 30)
             .foregroundColor(selected ? .white : .primary)
             .background(selected ? accent : Color.secondary.opacity(0.10), in: Capsule())
             .contentShape(Capsule())
@@ -138,7 +146,7 @@ struct Panel: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(model.profiles) { a in
-                            tab(a.label, id: a.id, usage: a.windows.map(\.usedPercent).max()).id(a.id)
+                            tab(a.label, id: a.id, provider: a.provider ?? "codex", usage: a.windows.map(\.usedPercent).max()).id(a.id)
                         }
                     }
                 }
@@ -148,7 +156,7 @@ struct Panel: View {
                 }
                 .onAppear { if let id = model.selected { proxy.scrollTo(id) } }
             }
-            Button { label = ""; activeHome = nil; model.page = "add" } label: {
+            Button { label = ""; activeHome = nil; provider = "codex"; model.page = "add" } label: {
                 Image(systemName: "plus").font(.body.bold()).frame(width: 30,height: 30)
                     .background(Color.secondary.opacity(0.10), in: Circle())
             }.buttonStyle(.plain).help(tr("Add account", "アカウントを追加"))
@@ -195,7 +203,9 @@ struct Panel: View {
                 HStack(spacing: 7) {
                     Text(a.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer()
-                    if a.error != nil || a.windows.isEmpty {
+                    if a.isClaude {
+                        Chip(text: a.windows.isEmpty ? tr("Waiting for data", "データ待ち") : tr("Read only", "読み取り専用"), color: .secondary)
+                    } else if a.error != nil || a.windows.isEmpty {
                         Chip(text: a.error == "sign-in" ? tr("Sign in", "要ログイン") : tr("Check account", "要確認"), color: amber)
                     } else if !a.live {
                         Chip(text: tr("Read only", "読み取り専用"), color: .secondary)
@@ -208,9 +218,9 @@ struct Panel: View {
                 ForEach(Array(a.windows.enumerated()), id: \.offset) { _, w in
                     HStack(spacing: 9) {
                         Text(w.label).frame(minWidth: 45, alignment: .leading)
-                        meter(w, threshold: a.threshold)
-                        Text(String(format: "%.0f%%", w.usedPercent)).fontWeight(.semibold)
-                            .foregroundColor(w.usedPercent >= Double(a.threshold) ? amber : .primary)
+                        meter(w, threshold: a.isClaude ? 100 : a.threshold)
+                        Text(String(format: "%.0f%%", w.usedPercent)).font(.system(size: 10, weight: .medium))
+                            .foregroundColor(w.usedPercent >= Double(a.isClaude ? 100 : a.threshold) ? amber : .primary)
                         Text(dateText(w.resetsAt)).foregroundStyle(.secondary)
                             .help(tr("Estimated reset", "リセット予定"))
                     }.font(.caption).monospacedDigit().lineLimit(1)
@@ -227,6 +237,31 @@ struct Panel: View {
                      : tr("Choose sessions to watch for a reset.", "「会話を選ぶ」から対象を追加できます。"))
                 .foregroundStyle(.secondary).font(.callout)
         }.frame(maxWidth: .infinity)
+    }
+
+    private func claudePanel(_ p: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                ProviderLogo(provider: "claude")
+                Text("Claude Code").font(.headline)
+                Spacer()
+                Chip(text: tr("Read only", "読み取り専用"), color: .secondary)
+            }
+            ForEach(Array(p.windows.enumerated()), id: \.offset) { _, w in
+                usage(w, threshold: 100)
+            }
+            if let err = p.error {
+                Text(model.message(err)).foregroundStyle(.secondary)
+            }
+            Divider()
+            Text(tr("Usage comes from the Claude Code status line. LimitNap does not control Claude Code sessions or change your settings.",
+                    "Claude Code のステータスラインから使用率を取得します。Claude Code の会話の自動制御や設定の変更は行いません。"))
+                .fixedSize(horizontal: false, vertical: true)
+            Link(tr("Connect the status line", "ステータスラインの連携方法"),
+                 destination: URL(string: tr("https://github.com/milkywebboy/LimitNap#claude-code",
+                                              "https://github.com/milkywebboy/LimitNap/blob/main/docs/ja.md#claude-code"))!)
+            Spacer()
+        }.padding(.horizontal, 20).padding(.top, 12)
     }
 
     private func home(_ p: Profile) -> some View {
@@ -294,7 +329,7 @@ struct Panel: View {
         return VStack(spacing: 7) {
             HStack(alignment:.lastTextBaseline) {
                 Text(w.label).font(.callout)
-                Text(String(format:"%.0f%%",w.usedPercent)).font(.system(size: 21,weight:.semibold,design:.rounded))
+                Text(String(format:"%.0f%%",w.usedPercent)).font(.system(size: 16,weight:.semibold,design:.rounded))
                     .foregroundColor(hot ? amber : .primary).monospacedDigit()
                 Spacer()
                 Text(tr("Resets ", "リセット ") + dateText(w.resetsAt)).foregroundStyle(.secondary).font(.caption)
@@ -330,14 +365,28 @@ struct Panel: View {
                 }
                 HStack(spacing: 6) {
                     Text(c.detail)
-                    if c.pending, let eta = c.eta {
+                    if c.pending && !["confirming-reset", "ready-resume", "cooldown"].contains(c.reason ?? ""), let eta = c.eta {
                         Text("·")
                         Text(tr("Est. ", "再開見込 ") + dateText(eta)).monospacedDigit()
                     }
                 }.foregroundStyle(.secondary).font(.caption).lineLimit(1)
             }
             Spacer()
+            Button {
+                editPrompt(c, profile: p)
+            } label: {
+                Image(systemName: c.resumePrompt == nil ? "square.and.pencil" : "text.bubble.fill")
+                    .font(.system(size: 14)).frame(width: 22, height: 24)
+                    .foregroundColor(c.resumePrompt == nil ? .secondary : accent)
+            }
+            .buttonStyle(.plain).disabled(model.busy || c.reason == "verify")
+            .accessibilityLabel(tr("Resume prompt", "再開時のプロンプト"))
+            .help(c.resumePrompt == nil ? tr("Add resume prompt", "再開時のプロンプトを追加") :
+                    tr("Edit resume prompt", "再開時のプロンプトを編集"))
             Menu {
+                Button(tr("Resume prompt…", "再開時のプロンプト…")) {
+                    editPrompt(c, profile: p)
+                }.disabled(c.reason == "verify")
                 if p.id == "default" {
                     Button(tr("Open in Codex", "Codex で開く")) {
                         if UUID(uuidString:c.id) != nil, let url = URL(string: "codex://threads/" + c.id) {
@@ -359,6 +408,11 @@ struct Panel: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 26)
                 .disabled(model.busy || model.demo)
         }.padding(.vertical, 10).help(c.name)
+    }
+
+    private func editPrompt(_ c: Chat, profile p: Profile) {
+        editingPrompt = WatchedSession(profile: p, chat: c)
+        model.page = "prompt"
     }
 
     private func picker(_ p: Profile) -> some View {
@@ -411,7 +465,8 @@ struct Panel: View {
                             HStack {
                                 Text(account.label).lineLimit(1)
                                 Spacer()
-                                Text(tr("Pause at ", "停止条件 ") + String(account.threshold) + "%").foregroundStyle(.secondary)
+                                Text(account.isClaude ? tr("Read only", "読み取り専用") :
+                                     tr("Pause at ", "停止条件 ") + String(account.threshold) + "%").foregroundStyle(.secondary)
                                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -427,13 +482,15 @@ struct Panel: View {
         Section(p.display) {
             TextField(tr("Label", "表示名"), text:$label).onSubmit { model.send("settings", ["label":label]) }
             Button(tr("Save name", "表示名を保存")) { model.send("settings",["label":label]) }
-            Picker(tr("Pause at", "停止する使用率"),selection: Binding(get:{p.threshold}, set:{model.send("settings",["threshold":$0])})) {
-                ForEach(1...100,id:\.self) { n in Text("\(n)%").tag(n) }
-            }
-            controls(p)
-            Button(tr("Open shared Codex…", "共有接続で開く…")) { ask("launch") }
-            if p.error == "identity-mismatch" && !p.enabled {
-                Button(tr("Bind new login…", "ログイン先の変更…")) { ask("rebind") }
+            if !p.isClaude {
+                Picker(tr("Pause at", "停止する使用率"),selection: Binding(get:{p.threshold}, set:{model.send("settings",["threshold":$0])})) {
+                    ForEach(1...100,id:\.self) { n in Text("\(n)%").tag(n) }
+                }
+                controls(p)
+                Button(tr("Open shared Codex…", "共有接続で開く…")) { ask("launch") }
+                if p.error == "identity-mismatch" && !p.enabled {
+                    Button(tr("Bind new login…", "ログイン先の変更…")) { ask("rebind") }
+                }
             }
             if p.id != "default" {
                 Button(tr("Remove account…", "一覧から削除…"),role:.destructive) { ask("remove") }
@@ -443,16 +500,29 @@ struct Panel: View {
 
     private var addPanel: some View {
         VStack(alignment:.leading,spacing:18) {
-            Text(tr("Keep accounts separate", "アカウント別に管理")).font(.title3.bold())
-            Text(tr("Use a new local Codex home or pick an existing trusted one. Open shared Codex for that profile and sign in there. Each profile has its own watches, quota and identity check.",
+            Picker(tr("Provider", "サービス"), selection: $provider) {
+                Text("Codex").tag("codex")
+                Text("Claude Code").tag("claude")
+            }.pickerStyle(.segmented)
+                .onChange(of: provider) { _ in activeHome = nil }
+            HStack(spacing: 8) {
+                ProviderLogo(provider: provider)
+                Text(provider == "claude" ? tr("Claude Code usage", "Claude Code の利用状況") :
+                     tr("Keep accounts separate", "アカウント別に管理")).font(.title3.bold())
+            }
+            Text(provider == "claude" ?
+                 tr("Read-only. Use ~/.claude or select an existing CLAUDE_CONFIG_DIR. To show usage, connect the optional status line after adding this account.",
+                    "表示専用です。~/.claude または既存の CLAUDE_CONFIG_DIR を指定してください。追加後にステータスラインと連携すると使用率を表示できます。") :
+                 tr("Use a new local Codex home or pick an existing trusted one. Open shared Codex for that profile and sign in there. Each profile has its own watches, quota and identity check.",
                     "専用の Codex ホームを作成するか、信頼できる既存のホームを選びます。追加後に「共有接続で開く」から該当アカウントでログインしてください。利用枠と監視対象は個別に管理します。"))
                 .font(.body).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             TextField(tr("Label, e.g. Personal", "表示名（例：個人）"), text:$label).textFieldStyle(.roundedBorder)
             if let path = activeHome {
                 Text(path).lineLimit(2).font(.caption)
-                Button(tr("Use a new home", "新しく作成する")) { activeHome = nil }
+                Button(provider == "claude" ? tr("Use ~/.claude", "~/.claude を使う") : tr("Use a new home", "新しく作成する")) { activeHome = nil }
             } else {
-                Button(tr("Choose an existing CODEX_HOME…", "既存の CODEX_HOME を選択…")) {
+                Button(provider == "claude" ? tr("Choose CLAUDE_CONFIG_DIR…", "CLAUDE_CONFIG_DIR を選択…") :
+                       tr("Choose an existing CODEX_HOME…", "既存の CODEX_HOME を選択…")) {
                     let chooser = NSOpenPanel()
                     chooser.canChooseDirectories = true
                     chooser.canChooseFiles = false
@@ -461,26 +531,12 @@ struct Panel: View {
                 }
             }
             Button(tr("Add account", "アカウントを追加")) {
-                var args = ["label":label]
+                var args = ["label":label, "provider": provider]
                 if let path = activeHome { args["home"] = path }
                 model.send("add",args)
                 model.page = "home"
             }.buttonStyle(.borderedProminent).disabled(model.busy || model.demo || label.trimmingCharacters(in:.whitespaces).isEmpty)
             Spacer()
         }.padding(20)
-    }
-
-    private var footer: some View {
-        HStack {
-            if model.demo { Text(tr("Preview · sample data", "デモ・サンプルデータ")) }
-            else {
-                Button {label = ""; activeHome = nil; model.page = "add"} label: {
-                    Label(tr("Add account", "アカウント追加"),systemImage:"person.badge.plus")
-                }.buttonStyle(.plain).disabled(model.busy)
-                Spacer()
-                Text(tr("Last check ", "最終確認 ") + dateText(model.lastCheck, short:true)).monospacedDigit()
-            }
-            if model.demo { Spacer() }
-        }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal,18).frame(height:42)
     }
 }

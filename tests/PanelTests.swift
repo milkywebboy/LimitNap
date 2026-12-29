@@ -22,6 +22,13 @@ struct PanelTests {
         let model = PanelModel(demo: true)
         let first = model.profiles[0]
         var second = model.profiles[1]
+        precondition(second.isClaude && !first.isClaude)
+        precondition(model.command("launch", [:], profile: second.id) == nil)
+        precondition(model.command("prompt", ["thread": "app"], profile: second.id) == nil)
+        precondition(model.command("settings", ["enabled": true], profile: second.id) == nil)
+        precondition(model.command("settings", ["label": "New"], profile: second.id) != nil)
+        second.provider = "codex"
+        second.sessions = [Chat(id: "cli", name: "CLI", status: "active", watched: true, pending: false)]
         var sameID = first.sessions[0]
         sameID.eta = 100
         second.sessions.append(sameID)
@@ -37,7 +44,7 @@ struct PanelTests {
         precondition(rows[3].chat.pending && rows[3].chat.eta == nil && !rows[4].chat.pending)
         precondition(model.command("settings", ["enabled": true], profile: nil) == nil)
         precondition(model.command("stop", [:], profile: "unknown") == nil)
-        for op in ["unwatch", "stop"] {
+        for op in ["unwatch", "stop", "prompt"] {
             let body = model.command(op, ["thread": sameID.id], profile: second.id)
             precondition(body?["profile"] as? String == second.id && body?["thread"] as? String == sameID.id)
         }

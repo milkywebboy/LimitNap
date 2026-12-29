@@ -25,6 +25,7 @@ class FakeCodex:
         self.goal = None
         self.turn = {"id": "original", "status": "inProgress"}
         self.effects = []
+        self.messages = []
         self.lose_ack = None
         self.on_recheck = None
         self.name = "Test task"
@@ -72,7 +73,9 @@ class FakeCodex:
             self.turn["status"] = "interrupted"
             result = {}
         elif method == "turn/start":
-            assert params["input"][0]["text"] == engine.CONTINUE
+            assert len(params["input"]) == 1
+            self.messages.append(params["input"][0]["text"])
+            assert self.messages[-1].startswith(engine.CONTINUE)
             self.status = "active"
             self.turn = {"id": "next", "status": "inProgress"}
             result = {"turn": dict(self.turn)}
@@ -297,3 +300,81 @@ class MonitorTests(TestCase):
         self.recover()
         self.poll()
         self.assertEqual(self.a.effects, [])
+
+    def test_manual_reset_and_one_off_prompt_survive_restart(self):
+        self.enable()
+        self.assertTrue(self.poll()["pending"])
+        text = "再開前に進捗を確認してください。\nOnly run tests."
+        self.command("prompt", thread="work", text=text)
+        self.assertEqual(self.a.effects, ["turn/interrupt"])
+        self.now += 65
+        self.a.usage = 0
+        self.assertEqual(self.poll()["reason"], "confirming-reset")
+        self.store = engine.Store(self.store.root)
+        self.now += 15
+        self.assertLess(self.now, self.a.reset)
+        resumed = self.poll()
+        self.assertEqual(resumed["reason"], "resumed")
+        self.assertEqual(len(self.a.messages), 1)
+        self.assertTrue(self.a.messages[0].endswith(text))
+        self.assertIsNone(resumed["resumePrompt"])
+        self.assertNotIn(text.splitlines()[0], self.store.path.read_text())
+        self.poll()
+        self.assertEqual(len(self.a.messages), 1)
+
+    def test_custom_prompt_is_scoped_to_profile_and_repeats_only_if_selected(self):
+        other = self.command("add", home=str(self.homes[1]), label="B")["selected"]
+        self.enable()
+        self.enable(other)
+        self.command("prompt", other, thread="work", text="Only for B", repeat=True)
+        self.poll()
+        self.b.usage, self.b.reset = 1, self.b.reset + 604800
+        self.recover()
+        other_watch = self.command()["profiles"][1]["sessions"][0]
+        self.assertEqual(self.a.messages, [engine.CONTINUE])
+        self.assertEqual(len(self.b.messages), 1)
+        self.assertTrue(self.b.messages[0].endswith("Only for B"))
+        self.assertTrue(other_watch["repeatPrompt"])
+        self.assertEqual(other_watch["resumePrompt"], "Only for B")
+        self.command("prompt", other, thread="work", text="  ")
+        self.assertNotIn("Only for B", self.store.path.read_text())
+
+    def test_invalid_prompt_and_ambiguous_send(self):
+        with self.assertRaises(engine.StateError):
+            self.command("prompt", thread="work", text="Unwatched")
+        self.enable()
+        for text in [1, "x" * 4001, "a\x00b"]:
+            with self.assertRaises(engine.StateError):
+                self.command("prompt", thread="work", text=text)
+        self.command("prompt", thread="work", text="Do not repeat")
+        self.a.lose_ack = "turn/start"
+        self.poll()
+        self.recover()
+        self.assertEqual(self.poll()["reason"], "verify")
+        self.assertEqual(self.poll()["reason"], "verify")
+        self.assertEqual(len(self.a.messages), 1)
+        self.assertTrue(self.a.messages[0].endswith("Do not repeat"))
+
+    def test_manual_takeover_drops_next_prompt(self):
+        self.enable()
+        self.command("prompt", thread="work", text="Next only")
+        self.poll()
+        self.a.turn = {"id": "manually-added", "status": "completed"}
+        self.recover()
+        self.assertIsNone(self.poll()["resumePrompt"])
+        self.assertEqual(self.a.messages, [])
+
+    def test_claude_cannot_become_a_codex_profile(self):
+        del self.clients[str(self.homes[1])]
+        data = self.command("add", provider="claude", home=str(self.homes[1]), label="Other")
+        key = data["selected"]
+        self.assertEqual(data["profiles"][1]["provider"], "claude")
+        self.assertFalse(data["profiles"][1]["live"])
+        self.assertFalse(data["profiles"][1]["enabled"])
+        for op in ["watch", "stop", "launch", "rebind", "prompt"]:
+            with self.assertRaises(engine.StateError):
+                self.command(op, key, thread="work")
+        with self.assertRaises(engine.StateError):
+            self.command("settings", key, enabled=True)
+        self.assertEqual(len(self.command("remove", key)["profiles"]), 1)
+        self.assertTrue(self.homes[1].exists())

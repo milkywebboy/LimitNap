@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from limitnap import engine
 from limitnap.rpc import Codex, find_codex
 
+PROMPT_PROBE = "LimitNapLocalProbe"
+
 
 class LocalModel(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -27,7 +29,8 @@ class LocalModel(BaseHTTPRequestHandler):
         if not self.path.endswith("/responses"):
             self.send_error(404)
             return
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        request = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.prompt_hits += request.count(PROMPT_PROBE.encode())
         if self.server.exhausted:
             self.send_response(429)
             self.send_header("Content-Type", "application/json")
@@ -159,6 +162,23 @@ def exercise(home, executable, model):
         print("PASS: local HTTP 429 → usageLimitExceeded → adopted at 100% "
               "→ simulated reset → same thread completed.")
 
+        # Preserve the original deadline and simulate a manual quota reset.
+        # The fixture counts occurrences in the actual model request body.
+        model.exhausted = True
+        fifth = start(owner, tid, "Local manual recovery test.")
+        check(poll(owner, tid, "failed")["id"] == fifth, "Expected another quota stop.")
+        model.exhausted = False
+        watch = {"id": tid}
+        engine.set_prompt(watch, PROMPT_PROBE, False)
+        account.tick(watch, now, 100, reset, "limit-reached")
+        account.tick(watch, now + 5, 0, reset, "confirming-reset")
+        check(model.prompt_hits == 0, "Sent the prompt before confirmation.")
+        account.tick(watch, now + 20, 0, reset, "resumed")
+        check(poll(owner, tid, "completed")["id"] != fifth, "Manual reset did not recover.")
+        check(model.prompt_hits == 1 and "resumePrompt" not in watch, "Unexpected prompt count.")
+        print("PASS: local quota stop → two early readings → original thread "
+              "→ custom one-time prompt received once by the local model.")
+
 
 def main():
     executable = find_codex()
@@ -166,6 +186,7 @@ def main():
             ThreadingHTTPServer(("127.0.0.1", 0), LocalModel) as model:
         home = Path(temp).resolve()
         model.exhausted = False
+        model.prompt_hits = 0
         model.seen = threading.Event()
         model.ready = threading.Event()
         threading.Thread(target=model.serve_forever, daemon=True).start()

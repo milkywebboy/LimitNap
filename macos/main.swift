@@ -16,7 +16,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let panel = Panel(model:model)
         let host = NSHostingController(rootView:panel)
-        host.view.frame = NSRect(x:0,y:0,width:408,height:566)
+        host.view.frame = NSRect(origin: .zero, size: Panel.size)
         if let i = args.firstIndex(of: "--preview"), i + 1 < args.count {
             let window = NSWindow(contentRect:host.view.frame, styleMask:.borderless,backing:.buffered,defer:false)
             window.appearance = NSAppearance(named:args.contains("--dark") ? .darkAqua : .aqua)
@@ -40,7 +40,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         item.button?.imagePosition = .imageLeading
         popover.behavior = .transient
         popover.contentViewController = host
-        popover.contentSize = NSSize(width:408,height:566)
+        popover.contentSize = Panel.size
         model.didUpdate = { [weak self] in self?.showCount() }
         showCount()
         if !model.demo { model.send("poll") }

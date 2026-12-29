@@ -72,6 +72,92 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(decide(self.fresh, failed, adoption.job, now=RESET + 1).action,
                              "resume")
 
+    def test_manual_reset_with_unchanged_or_new_deadline(self):
+        for new_reset in (RESET, NOW + WEEK * 60):
+            with self.subTest(new_reset=new_reset):
+                data = limits(0, new_reset)
+                first = decide(data, self.stopped, self.job, now=NOW + 20)
+                self.assertEqual((first.action, first.reason), ("wait", "confirming-reset"))
+                self.assertNotIn("earlyReset", self.job)
+                saved = json.loads(json.dumps(first.job))
+                fast = decide(data, self.stopped, saved, now=NOW + 29)
+                self.assertEqual(fast.action, "wait")
+                # Activity in another session may consume some restored allowance.
+                for seconds in (30, 31, 32):
+                    fresh = decide(limits(5, new_reset), self.stopped, fast.job, now=NOW + seconds)
+                    self.assertEqual(fresh.action, "resume")
+                    self.assertEqual(fresh.job["turnId"], "t")
+
+    def test_manual_reset_after_quota_error_with_an_unused_window(self):
+        failed = thread("failed", "usageLimitExceeded")
+        failed["status"] = {"type": "systemError"}
+        adoption = decide(limits(allowed=False, primary=window(101, RESET, 300)), failed, now=NOW)
+        unused = limits(primary=window(0, None, 300))
+        first = decide(unused, failed, adoption.job, now=NOW + 5)
+        self.assertEqual(first.reason, "confirming-reset")
+        self.assertEqual(decide(unused, failed, first.job, now=NOW + 20).action, "resume")
+        self.assertEqual(decide(unused, failed, first.job, now=NOW + 20,
+                                threshold=0).action, "review")
+
+    def test_early_reset_restarts_observation_on_inconsistent_evidence(self):
+        first = decide(limits(0), self.stopped, self.job, now=NOW + 10).job
+        missing = window(0)
+        del missing["resetsAt"]
+        invalid = (limits(100), limits(94), limits(6), limits(0, allowed=False),
+                   limits(0, allowed=None), limits(0, spendControlReached=True),
+                   limits(0, rateLimitReachedType="rate_limit_reached"), limits(None),
+                   limits(0, RESET - 100), limits(0, NOW), limits(0, 0), limits(1, None),
+                   limits(primary=missing), limits(primary=window(0, RESET, 300)))
+        for data in invalid:
+            with self.subTest(data=data):
+                check = decide(data, self.stopped, first, now=NOW + 25)
+                self.assertEqual(check.action, "wait")
+                self.assertNotIn("earlyReset", check.job)
+                fresh = decide(limits(0), self.stopped, check.job, now=NOW + 40)
+                self.assertEqual(fresh.reason, "confirming-reset")
+        for later, at in ((self.fresh, NOW + 25), (limits(0), NOW + 1),
+                          (limits(0), NOW + 131)):
+            restart = decide(later, self.stopped, first, now=at)
+            self.assertEqual(restart.reason, "confirming-reset")
+            self.assertEqual(restart.job["earlyReset"]["at"], at)
+
+    def test_manual_reset_requires_all_affected_windows_and_original_thread(self):
+        initial = limits(96, secondary=window(100, RESET + 120, 300))
+        job = decide(initial, thread(), now=NOW).job
+        for secondary in (None, window(40, RESET + 120, 300), window(98, RESET + 120, 300)):
+            partial = decide(limits(0, secondary=secondary), self.stopped, job, now=NOW + 20)
+            self.assertEqual(partial.reason, "waiting-reset")
+        data = limits(0, secondary=window(0, RESET + 120, 300))
+        probe = decide(data, self.stopped, job, now=NOW + 40).job
+        for change in (dict(requests=[{}]), dict(archived=True), dict(id="different")):
+            decision = decide(data, dict(self.stopped, **change), probe, now=NOW + 60)
+            self.assertEqual(decision.action, "review")
+            self.assertNotIn("earlyReset", decision.job)
+        new_turn = dict(self.stopped, turns=[dict(id="new", status="interrupted")])
+        self.assertEqual(decide(data, new_turn, probe, now=NOW + 60).action, "clear")
+        self.assertEqual(decide(data, self.stopped, probe, now=NOW + 60).action, "resume")
+
+    def test_early_reset_requires_a_large_drop_and_supports_legacy_jobs(self):
+        low = decide(limits(8), thread(), threshold=8, now=NOW).job
+        self.assertEqual(decide(limits(3), self.stopped, low, threshold=8, now=NOW + 10).reason,
+                         "waiting-reset")
+        legacy = dict(self.job)
+        legacy.pop("blockedUsage")
+        self.assertEqual(decide(limits(1), self.stopped, legacy, now=NOW + 10).reason, "waiting-reset")
+        first = decide(limits(0), self.stopped, legacy, now=NOW + 10)
+        self.assertEqual(decide(limits(0), self.stopped, first.job, now=NOW + 25).action, "resume")
+        self.assertEqual(decide(self.fresh, self.stopped, legacy, now=RESET + 1).action, "resume")
+
+    def test_early_reset_tracks_an_additional_window_that_blocks_later(self):
+        both = limits(100, secondary=window(100, RESET + 120, 300))
+        job = decide(both, self.stopped, self.job, now=NOW + 1).job
+        missing = decide(limits(0), self.stopped, job, now=NOW + 20)
+        self.assertEqual(missing.reason, "waiting-reset")
+        early = limits(0, secondary=window(0, RESET + 120, 300))
+        probe = decide(early, self.stopped, job, now=NOW + 40)
+        self.assertEqual(probe.reason, "confirming-reset")
+        self.assertEqual(decide(early, self.stopped, probe.job, now=NOW + 55).action, "resume")
+
     def test_no_blind_replay_of_old_errors_or_message_matching(self):
         failed = thread("failed", "usageLimitExceeded")
         self.assertEqual(decide(self.fresh, failed, now=RESET + 10).action, "review")
