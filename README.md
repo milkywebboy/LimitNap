@@ -10,7 +10,7 @@ LimitNap is an open-source macOS menu bar app for people who run long Codex task
 <img src="docs/menu.png" width="375" alt="LimitNap menu with two watched sessions scheduled for a reset and one idle session. Sample data.">
 </p>
 
-**Experimental v0.1.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+**Experimental v0.1.1 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
 
 ## Build on your Mac
 

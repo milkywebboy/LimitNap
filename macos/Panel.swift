@@ -171,7 +171,7 @@ struct Panel: View {
             if p.watched.isEmpty {
                 Spacer()
                 VStack(spacing: 9) {
-                    Image(systemName: "moon.stars").font(.system(size: 25)).foregroundColor(accent)
+                    Image(nsImage: emblem(28, template: true)).foregroundColor(accent)
                     Text(tr("No sessions selected", "監視する会話がありません")).font(.headline)
                     Text(tr("Choose sessions to watch for a reset.", "「会話を選ぶ」から対象を追加できます。"))
                         .foregroundStyle(.secondary).font(.callout)

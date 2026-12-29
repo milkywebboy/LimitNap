@@ -1,13 +1,12 @@
 import AppKit
 
-// One crescent and a play glyph, shared by the app and monochrome status item.
+// The app and monochrome status item share a single crescent.
 func emblem(_ side: CGFloat, template: Bool = false) -> NSImage {
     let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
         let trans = NSAffineTransform()
         trans.scale(by: side / 100)
         trans.concat()
         let sky = NSColor(srgbRed: 0.18, green: 0.16, blue: 0.39, alpha: 1)
-        let mint = NSColor(srgbRed: 0.44, green: 0.96, blue: 0.79, alpha: 1)
         if !template {
             let box = NSBezierPath(roundedRect: NSRect(x: 4, y: 4, width: 92, height: 92),
                                    xRadius: 22, yRadius: 22)
@@ -29,13 +28,6 @@ func emblem(_ side: CGFloat, template: Bool = false) -> NSImage {
                    controlPoint2: NSPoint(x: 30, y: 80))
         (template ? NSColor.black : NSColor.white).setFill()
         path.fill()
-        let play = NSBezierPath()
-        play.move(to: NSPoint(x: 54,y: 48))
-        play.line(to: NSPoint(x: 54, y: 76))
-        play.line(to: NSPoint(x: 78, y: 62))
-        play.close()
-        (template ? NSColor.black : mint).setFill()
-        play.fill()
         return true
     }
     image.isTemplate = template
