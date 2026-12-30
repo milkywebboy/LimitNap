@@ -1,6 +1,12 @@
 # LimitNap
 
-Codex の利用枠が残り少なくなったときに、選択した会話を一時停止する Mac 用メニューバーアプリです。枠の回復を確認すると元の会話に続行指示を送ります。会話ごとに再開時の指示を追加でき、Claude Code の使用率も表示できます。
+**Codex の利用上限が近づいたら一時停止。利用枠が戻ったら、元の会話を自動で再開します。**
+
+LimitNap はオープンソースの Mac 用メニューバーアプリです。監視する会話とアカウントごとの停止条件を選べます。メニューバーから再開待ちの会話やリセット予定時刻を確認でき、必要に応じて Claude Code の使用率も表示できます。
+
+[公式ページ](https://milkywebboy.milkywebboy.chatgpt.site/limitnap/?lang=ja) · [English](../README.md) · [インストール](#インストール) · [使い方](#使い方) · [再開の条件](#再開の条件) · [問題を報告](https://github.com/milkywebboy/LimitNap/issues)
+
+たとえば、長時間の作業を実行する会話を選び、使用率が 95% に達したら一時停止するように設定します。対象の利用枠がすべて回復し、アカウントと会話の状態を確認できると、元の会話に続行指示を送ります。「続きに入る前に、直前のテスト結果を確認してください」などの指示も追加できます。監視中は Mac をスリープさせず、LimitNap と Codex の共有ウィンドウを開いたままにします。
 
 <img src="menu-ja.png" width="375" alt="全アカウントの使用率と監視中の会話を表示する「ALL」タブ（サンプルデータ）">
 
@@ -8,16 +14,46 @@ Codex の利用枠が残り少なくなったときに、選択した会話を�
 
 ## インストール
 
-macOS 13 以降、Xcode Command Line Tools（Swift、Python 3.9 以降）、Codex が使える最近の ChatGPT デスクトップアプリが必要です。
+LimitNap は macOS 13 以降に対応しています。Codex を利用する場合は macOS 14 以降の Apple シリコン搭載 Mac をおすすめします。Codex に対応した ChatGPT デスクトップアプリを `/Applications/ChatGPT.app` に配置してください。どの方法でも Xcode Command Line Tools の `/usr/bin/python3`（3.9 以降）を使います。
+
+### ソースコードから
+
+Git、Make、Swift が使える環境で、ターミナルから v0.6.0 を取得し、テストとインストールを実行します。pip や npm で追加のパッケージを入れる必要はありません。
 
 ```sh
-git clone https://github.com/milkywebboy/LimitNap.git
+git clone --branch v0.6.0 https://github.com/milkywebboy/LimitNap.git
 cd LimitNap
 make test
 make install
 ```
 
-この Mac 上でビルドし、ユーザーの「アプリケーション」に配置します。Apple の公証は受けていません。
+`make install` はこの Mac でビルドしてアドホック署名を付け、`~/Applications/LimitNap.app` に配置してパネルを開きます。
+
+インストール前に画面だけを試す場合は、`make install` の代わりに次のコマンドを実行します。デモはサンプルデータを使い、Codex に接続しません。
+
+```sh
+make build
+dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
+```
+
+### DMG と Homebrew
+
+[v0.6.0 のリリースページ](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0)の「Assets」を確認してください。配布用のユニバーサル版はアドホック署名のみで、Developer ID による署名と Apple の公証はありません。macOS が起動を止める場合は、ソースコードを確認して手元でビルドしてください。
+
+**DMG** の場合は、[LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) と [SHA-256 ファイル](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) を同じフォルダにダウンロードします。そのフォルダで以下を実行し、結果が `OK` であることを確認してから DMG を開き、LimitNap を「アプリケーション」にドラッグします。
+
+```sh
+shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
+```
+
+**Homebrew** の場合は、以下のコマンドでプロジェクトの配布元を登録し、アプリをインストールします。
+
+```sh
+brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
+brew install --cask milkywebboy/limitnap/limitnap
+```
+
+どちらも標準のインストール先は `/Applications/LimitNap.app` です。起動後にメニューバーの月をクリックします。
 
 ## 使い方
 
@@ -71,7 +107,9 @@ Claude Code との連携は任意で、**使用率の表示のみ**に対応し�
 
 「＋」→「Claude Code」で表示名を入力します。設定フォルダは既定の `~/.claude` を使うか、`CLAUDE_CONFIG_DIR` で指定した既存のフォルダを選び、「アカウントを追加」を押します。
 
-`make install` の後、そのフォルダの `settings.json` に既存の設定を残したまま次の項目を追加します。すでに [Claude Code のステータスライン](https://code.claude.com/docs/en/statusline)を設定している場合は上書きせず、既存のスクリプトから下記のコマンドにも同じ JSON を標準入力で渡し、コマンドの出力を破棄してください。
+そのフォルダの `settings.json` に既存の設定を残したまま次の項目を追加します。例は `make install` で配置した場合です。**DMG または Homebrew でインストールした場合は、`$HOME/Applications/LimitNap.app` を `/Applications/LimitNap.app` に変更**してください。アプリを移動した場合は実際の保存先を指定します。
+
+すでに [Claude Code のステータスライン](https://code.claude.com/docs/en/statusline)を設定している場合は上書きせず、既存のスクリプトから下記のコマンドにも同じ JSON を標準入力で渡し、コマンドの出力を破棄してください。
 
 ```json
 {
@@ -83,6 +121,10 @@ Claude Code との連携は任意で、**使用率の表示のみ**に対応し�
 ```
 
 Claude Code が初回の応答後に5時間枠や7日間枠の情報を返すと、使用率とリセット時刻を表示します。キャッシュするのは使用率、リセット時刻、取得時刻の数値だけです。取得から15分を過ぎた情報は非表示になります。
+
+## アンインストール
+
+ログイン時の起動と自動制御をオフにし、共有ウィンドウでの作業を終えてからそのウィンドウを閉じ、LimitNap を終了します。Claude Code のステータスラインに追加した LimitNap のコマンドも取り除きます。Homebrew で入れた場合は `brew uninstall --cask milkywebboy/limitnap/limitnap` を実行します。DMG またはソースから入れた場合はアプリをゴミ箱に移動します。必要なデータのバックアップが終わるまで、アカウントの保存先は残してください。
 
 ## データと検証範囲
 

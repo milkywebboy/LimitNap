@@ -1,10 +1,12 @@
 # LimitNap
 
-**Pause Codex before the cap. Pick up the same conversation when your allowance returns.**
+**Pause a Codex task near its usage limit and resume in the same conversation after a reset.**
 
-LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the sessions to watch, set a usage threshold per account and tell Codex what to do when it resumes. You can also display Claude Code usage. English and Japanese included.
+LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the chats to watch, set a pause threshold per account, and add optional instructions for the next turn. The menu shows pending resumes, estimated reset times and, optionally, Claude Code usage. Available in English and Japanese.
 
-[日本語ガイド](docs/ja.md) · [How recovery works](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
+[Website](https://milkywebboy.milkywebboy.chatgpt.site/limitnap/?lang=en) · [日本語ガイド](docs/ja.md) · [Build from source](#build-on-your-mac) · [DMG and Homebrew](#dmg-and-homebrew) · [First run](#first-run) · [Recovery rules](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
+
+For example, set a test session to pause at 95% usage. When a monitored window reaches that threshold, LimitNap requests an interruption. It checks that all affected limits have recovered and that the account, workspace and turn still match before sending a new prompt in the original chat. You can ask it to “Check the last test result before continuing.” The Mac must stay awake with LimitNap and the shared Codex window open.
 
 <p align="center">
 <img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
@@ -14,20 +16,42 @@ LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the s
 
 ## Build on your Mac
 
-Requires macOS 13+, Xcode Command Line Tools with Swift and Python 3.9+, and a recent ChatGPT desktop app with Codex. The build uses local tools only. No pip or npm install is required.
+LimitNap targets macOS 13 or later. For Codex, we recommend a Mac with Apple silicon running macOS 14 or later. Install a compatible ChatGPT desktop app with Codex at `/Applications/ChatGPT.app`. All installation methods use `/usr/bin/python3` (3.9 or later) from Xcode Command Line Tools. Building from source also uses Git, Make and Swift. No pip or npm packages are needed.
+
+Run these commands in Terminal to test and install the v0.6.0 source release.
 
 ```sh
-git clone https://github.com/milkywebboy/LimitNap.git
+git clone --branch v0.6.0 https://github.com/milkywebboy/LimitNap.git
 cd LimitNap
 make test
 make install
 ```
 
-This builds a locally signed, non-notarized app, installs it under your user Applications folder and opens the panel. To build without installing, use `make build`. Run the following to preview the menu with fictional data without contacting Codex.
+`make install` builds and signs the app locally with an ad hoc signature, installs it at `~/Applications/LimitNap.app`, and opens the panel. If you want to preview the menu before installing, run these commands from the checkout **instead of** `make install`. The demo uses sample data and does not contact Codex.
 
 ```sh
+make build
 dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 ```
+
+## DMG and Homebrew
+
+See the [v0.6.0 release notes](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0). The universal binary is ad hoc signed, has no Developer ID signature, and has not been notarized by Apple. macOS may block it. If that happens, review the source and build locally.
+
+**DMG.** Download [LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) and its [SHA-256 file](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) to the same folder. Run the following in that folder and confirm that the result is `OK` before opening the disk image. Drag LimitNap into Applications.
+
+```sh
+shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
+```
+
+**Homebrew.** Add the project’s tap and install the cask.
+
+```sh
+brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
+brew install --cask milkywebboy/limitnap/limitnap
+```
+
+Both methods normally place the app at `/Applications/LimitNap.app`. Open it and click the moon in your menu bar.
 
 ## First run
 
@@ -82,7 +106,9 @@ Claude Code support is optional and **display only**. It works independently of 
 
 Choose **+ → Claude Code** and enter a label. Use the default `~/.claude` or select the existing directory specified by `CLAUDE_CONFIG_DIR`, then click **Add account**.
 
-After `make install`, merge the following field into that directory’s `settings.json`, preserving all existing settings. If you already use a [Claude Code status line](https://code.claude.com/docs/en/statusline), keep it and pass the same JSON input to the command below from your script, discarding the command’s output.
+Merge the following field into that directory’s `settings.json`, preserving all existing settings. The example uses the `make install` location. **For a DMG or Homebrew install, replace `$HOME/Applications/LimitNap.app` with `/Applications/LimitNap.app`** or use the actual location if you moved the app.
+
+If you already use a [Claude Code status line](https://code.claude.com/docs/en/statusline), keep it and pass the same JSON input to the command below from your script, discarding the command’s output.
 
 ```json
 {
@@ -101,7 +127,7 @@ The app uses [Codex App Server](https://learn.chatgpt.com/docs/app-server). For 
 
 Codex handles sign-in. LimitNap's state file stores profile paths, labels, account identifiers, watched titles, turn IDs and reset state under `~/Library/Application Support/LimitNap/`. Codex-managed homes and window data may contain credentials and history. Do not share that directory, raw session logs or screenshots of real accounts. LimitNap has no analytics service. Normal Codex network activity still applies.
 
-To uninstall, disable login launch, turn off Auto, finish work in shared windows, close them and quit LimitNap. Move the app to Trash. Your original Codex install stays intact. Keep the profile data until you have backed up anything needed.
+To uninstall, disable login launch, turn off Auto, finish work in shared windows, close them and quit LimitNap. Remove any LimitNap command you added to the Claude Code status line. For Homebrew, run `brew uninstall --cask milkywebboy/limitnap/limitnap`. For a DMG or source install, move the app to Trash. Your original Codex install stays intact. Keep the profile data until you have backed up anything needed.
 
 ## Verification
 
