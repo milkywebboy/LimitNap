@@ -1,22 +1,60 @@
 # LimitNap
 
-**Pause a Codex task near its usage limit and resume in the same conversation after a reset.**
+**Automatically resume OpenAI Codex tasks in the same chat after a usage reset.**
 
-LimitNap is an open-source macOS menu bar app for long Codex tasks. Choose the chats to watch, set a pause threshold per account, and add optional instructions for the next turn. The menu shows pending resumes, estimated reset times and, optionally, Claude Code usage. Available in English and Japanese.
+LimitNap is a macOS menu bar app. Pick a conversation and set a usage threshold (95% by default). LimitNap asks Codex to pause at that threshold, then waits for your allowance to recover. It checks the account, workspace and latest turn before sending a new prompt in that chat.
 
-[Website](https://milkywebboy.milkywebboy.chatgpt.site/limitnap/?lang=en) · [日本語ガイド](docs/ja.md) · [Build from source](#build-on-your-mac) · [DMG and Homebrew](#dmg-and-homebrew) · [First run](#first-run) · [Recovery rules](#how-recovery-works) · [Report an issue](https://github.com/milkywebboy/LimitNap/issues)
+[**Install on Mac**](#install-on-mac) · [Try the offline demo](#try-the-offline-demo) · [First run](#first-run) · [日本語ガイド](docs/ja.md) · [Website](https://dev.milkywebboy.chatgpt.site/limitnap/?lang=en)
 
-For example, set a test session to pause at 95% usage. When a monitored window reaches that threshold, LimitNap requests an interruption. It checks that all affected limits have recovered and that the account, workspace and turn still match before sending a new prompt in the original chat. You can ask it to “Check the last test result before continuing.” The Mac must stay awake with LimitNap and the shared Codex window open.
+![Sample session. LimitNap pauses API tests at 95%, waits past the estimated reset and resumes in the same chat once usage drops to 0%.](docs/resume.gif)
 
-<p align="center">
-<img src="docs/menu.png" width="375" alt="The ALL tab with usage and watched sessions across accounts. Sample data.">
-</p>
+**What should Codex do first when it resumes?** Add a [one-time instruction](#add-instructions-for-a-codex-resume) like “Check the last test result before rerunning anything.”
 
-**Experimental v0.6.0 · MIT · Independent project.** Usage reporting can lag. LimitNap cannot guarantee zero credit spend. Start with an unimportant session. Automatic control is off until you choose to enable it.
+Want to try it on your next long task? [Star LimitNap on GitHub](https://github.com/milkywebboy/LimitNap) to find it again.
 
-## Build on your Mac
+## Try the offline demo
 
-LimitNap targets macOS 13 or later. For Codex, we recommend a Mac with Apple silicon running macOS 14 or later. Install a compatible ChatGPT desktop app with Codex at `/Applications/ChatGPT.app`. All installation methods use `/usr/bin/python3` (3.9 or later) from Xcode Command Line Tools. Building from source also uses Git, Make and Swift. No pip or npm packages are needed.
+Run the [same pause and resume logic as the app](limitnap/policy.py) with sample data. After cloning, the demo needs only Python 3.9+ and makes no network calls. It never opens Codex, reads your chats or uses your allowance.
+
+```sh
+git clone --depth 1 --branch main https://github.com/milkywebboy/LimitNap.git LimitNap-demo
+python3 -I -B LimitNap-demo/scripts/demo.py
+```
+
+If you already have `main` checked out, run `make demo` in the project folder.
+
+At 08:00 the estimated reset arrives, but usage still reads 95%. LimitNap waits. At 08:00:15 the sample shows a new window at 0%, so the same chat can resume. [See all recovery rules](#how-recovery-works).
+
+## Install on Mac
+
+**[Experimental v0.6.0](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0) · [MIT](LICENSE) · English and Japanese.** Auto is off by default. Start with a test chat and keep your Mac awake with LimitNap and the shared Codex window open. Usage reports can lag and credits can still be spent.
+
+- macOS 13 or later. For Codex we recommend Apple silicon and macOS 14 or later.
+- A compatible ChatGPT desktop app with Codex at `/Applications/ChatGPT.app`.
+- Xcode Command Line Tools with `/usr/bin/python3` (3.9+) for every install method.
+
+### DMG and Homebrew
+
+The universal binary is ad hoc signed, has no Developer ID signature, and has not been notarized by Apple. macOS may block it. If that happens, review the source and [build locally](#build-on-your-mac).
+
+**DMG.** Download [LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) and its [SHA-256 file](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) to the same folder. Run the following in that folder and confirm that the result is `OK` before opening the disk image. Drag LimitNap into Applications.
+
+```sh
+shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
+```
+
+**Homebrew.** Add the project’s tap and install the cask.
+
+```sh
+brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
+brew install --cask milkywebboy/limitnap/limitnap
+```
+
+Both methods normally place the app at `/Applications/LimitNap.app`. Open it and click the moon in your menu bar.
+
+### Build on your Mac
+
+Building from source also uses Git, Make and Swift. No pip or npm packages are needed.
 
 Run these commands in Terminal to test and install the v0.6.0 source release.
 
@@ -34,30 +72,18 @@ make build
 dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 ```
 
-## DMG and Homebrew
-
-See the [v0.6.0 release notes](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0). The universal binary is ad hoc signed, has no Developer ID signature, and has not been notarized by Apple. macOS may block it. If that happens, review the source and build locally.
-
-**DMG.** Download [LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) and its [SHA-256 file](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) to the same folder. Run the following in that folder and confirm that the result is `OK` before opening the disk image. Drag LimitNap into Applications.
-
-```sh
-shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
-```
-
-**Homebrew.** Add the project’s tap and install the cask.
-
-```sh
-brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
-brew install --cask milkywebboy/limitnap/limitnap
-```
-
-Both methods normally place the app at `/Applications/LimitNap.app`. Open it and click the moon in your menu bar.
-
 ## First run
 
 Click the moon in your menu bar. LimitNap starts on **ALL**, which shows usage for every account and labels each watched session with its account. Pending sessions appear first, ordered by estimated reset time. The number beside the moon is the total waiting to resume.
 
-Each usage window fits on one line with a fixed-width bar, percentage and estimated reset time. Account tabs show the provider logo. Use **+** in the tab bar to add an account.
+The panel shows usage and estimated reset times for each account. Use **+** to add an account. [Claude Code](#claude-code) is optional and supports usage display only.
+
+<details>
+<summary>See the multi-account panel with sample data</summary>
+
+<img src="docs/menu.png" width="375" alt="The ALL tab with two accounts, two pending chats and a failed resume to review.">
+
+</details>
 
 English is the default. From any tab, open **Settings** (gear) → **Language** and choose **English**, **日本語** or **System**. LimitNap saves your choice.
 
@@ -93,6 +119,8 @@ By default, the instructions apply only to the next automatic resume. LimitNap c
 - **Manual resets** can bring an already pending session back early. For each window that resets early, usage must drop to at most 5% and at most one quarter of the recorded blocking percentage. Its reset time must still be in the future and unchanged or later. At 0% usage, an explicit `resetsAt: null` also qualifies. LimitNap requires two consistent checks 10–120 seconds apart. It never redeems a reset for you.
 - The app starts a new turn in the original thread. This consumes usage and runs with the session’s existing permissions. No approvals are granted. Pending input, queued messages, changed turns and paused Goals prevent automatic continuation. Goal reactivation is outside this release.
 - The app writes a local journal before each interruption or continuation. If the outcome is unclear, check Codex manually before removing and re-adding the watch. This avoids blind retries. A second process cannot update the same journal concurrently.
+
+Engineering notes in Japanese with English summaries cover [how to confirm an early reset](https://dev.milkywebboy.chatgpt.site/notes/recovery) and [how to avoid duplicate prompts after a lost reply](https://dev.milkywebboy.chatgpt.site/notes/replay).
 
 ## Review a failed resume
 
@@ -138,5 +166,7 @@ make preview    # render sample English and Japanese panels
 ```
 
 Tested on Apple Silicon, macOS 27.0.1, ChatGPT 26.1218.102019 and Codex CLI 0.180.0-alpha.5.1. The smoke test exercises real interrupt and resume operations plus a simulated HTTP 429. Account identity, quota, clock and model responses are fixtures. Live subscription resets, simultaneous paid accounts and every future desktop version are not covered.
+
+[Report a problem](https://github.com/milkywebboy/LimitNap/issues) with your macOS, LimitNap and ChatGPT versions, the steps you took and what you expected. Omit account details, private prompts and raw logs.
 
 Inspired by [Codex Relay](https://github.com/Ian688/codex-relay) and [CodexBar](https://github.com/steipete/CodexBar). Built with Codex assistance. LimitNap is unaffiliated with OpenAI or Anthropic. [MIT license](LICENSE) · [Provider logos and attribution](NOTICE).

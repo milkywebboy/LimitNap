@@ -1,20 +1,56 @@
 # LimitNap
 
-**Codex の利用上限が近づいたら一時停止。利用枠が戻ったら、元の会話を自動で再開します。**
+**Codex の利用枠が戻ったら、元の会話で作業を自動再開する Mac アプリです。**
 
-LimitNap はオープンソースの Mac 用メニューバーアプリです。監視する会話とアカウントごとの停止条件を選べます。メニューバーから再開待ちの会話やリセット予定時刻を確認でき、必要に応じて Claude Code の使用率も表示できます。
+メニューバーから会話を選ぶと、使用率が設定値（初期値は 95%）に達したときに LimitNap が Codex に一時停止を依頼します。利用枠の回復を待ち、アカウント、ワークスペース、会話の状態を確認してから、同じ会話に続行指示を送ります。
 
-[公式ページ](https://milkywebboy.milkywebboy.chatgpt.site/limitnap/?lang=ja) · [English](../README.md) · [インストール](#インストール) · [使い方](#使い方) · [再開の条件](#再開の条件) · [問題を報告](https://github.com/milkywebboy/LimitNap/issues)
+[**インストール**](#インストール) · [デモを試す](#デモを試す) · [使い方](#使い方) · [English](../README.md) · [公式サイト](https://dev.milkywebboy.chatgpt.site/limitnap/?lang=ja)
 
-たとえば、長時間の作業を実行する会話を選び、使用率が 95% に達したら一時停止するように設定します。対象の利用枠がすべて回復し、アカウントと会話の状態を確認できると、元の会話に続行指示を送ります。「続きに入る前に、直前のテスト結果を確認してください」などの指示も追加できます。監視中は Mac をスリープさせず、LimitNap と Codex の共有ウィンドウを開いたままにします。
+![サンプルの会話で API テストを作成中、使用率 95% で一時停止。予定時刻を過ぎても回復を待ち、0% を確認して同じ会話で再開する例。](resume-ja.gif)
 
-<img src="menu-ja.png" width="375" alt="全アカウントの使用率と監視中の会話を表示する「ALL」タブ（サンプルデータ）">
+「テストを再実行する前に、直前の結果を確認してください」のように、[再開時に一度だけ送る指示](#再開時の指示を追加する)も設定できます。
 
-**実験版 v0.6.0** です。使用率の反映には遅れがあり、クレジット消費を完全に防ぐことはできません。自動制御は初期状態でオフです。
+次の作業で試したい方は、[GitHub の LimitNap ページ](https://github.com/milkywebboy/LimitNap)で **Star** を押しておくと、あとから見つけやすくなります。
+
+## デモを試す
+
+サンプルデータを使い、アプリと同じ[停止・再開の判定処理](../limitnap/policy.py)を試せます。ダウンロード後は Python 3.9 以降だけで動きます。デモは外部と通信せず、Codex の起動や会話の読み取り、利用枠の消費もありません。
+
+```sh
+git clone --depth 1 --branch main https://github.com/milkywebboy/LimitNap.git LimitNap-demo
+python3 -I -B LimitNap-demo/scripts/demo.py
+```
+
+すでに `main` を取得している場合は、プロジェクトのフォルダで `make demo` を実行してください。
+
+リセット予定の 8 時になっても、使用率は 95% のままなので待機します。8 時 00 分 15 秒に新しい利用枠で 0% と確認できた時点で、同じ会話を再開できると判定します。[再開の条件を見る](#再開の条件)
 
 ## インストール
 
-LimitNap は macOS 13 以降に対応しています。Codex を利用する場合は macOS 14 以降の Apple シリコン搭載 Mac をおすすめします。Codex に対応した ChatGPT デスクトップアプリを `/Applications/ChatGPT.app` に配置してください。どの方法でも Xcode Command Line Tools の `/usr/bin/python3`（3.9 以降）を使います。
+**[実験版 v0.6.0](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0) · [MIT ライセンス](../LICENSE) · 日本語・英語対応**。自動制御の初期設定はオフです。まずはテスト用の会話でお試しください。監視中は Mac をスリープさせず、LimitNap と共有ウィンドウを開いたままにします。使用率の反映には遅れがあり、クレジットを消費することがあります。
+
+- macOS 13 以降。Codex には macOS 14 以降の Apple シリコン搭載 Mac を推奨します。
+- Codex に対応した ChatGPT デスクトップアプリを `/Applications/ChatGPT.app` に配置してください。
+- どの方法でも Xcode Command Line Tools の `/usr/bin/python3`（3.9 以降）を使います。
+
+### DMG と Homebrew
+
+配布用のユニバーサル版はアドホック署名のみで、Developer ID による署名と Apple の公証はありません。macOS が起動を止める場合は、[ソースコードからビルド](#ソースコードから)してください。
+
+**DMG** の場合は、[LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) と [SHA-256 ファイル](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) を同じフォルダにダウンロードします。そのフォルダで以下を実行し、結果が `OK` であることを確認してから DMG を開き、LimitNap を「アプリケーション」にドラッグします。
+
+```sh
+shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
+```
+
+**Homebrew** の場合は、以下のコマンドでプロジェクトの配布元を登録し、アプリをインストールします。
+
+```sh
+brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
+brew install --cask milkywebboy/limitnap/limitnap
+```
+
+どちらも標準のインストール先は `/Applications/LimitNap.app` です。起動後にメニューバーの月をクリックします。
 
 ### ソースコードから
 
@@ -36,30 +72,20 @@ make build
 dist/LimitNap.app/Contents/MacOS/LimitNap --demo --show
 ```
 
-### DMG と Homebrew
-
-[v0.6.0 のリリースページ](https://github.com/milkywebboy/LimitNap/releases/tag/v0.6.0)の「Assets」を確認してください。配布用のユニバーサル版はアドホック署名のみで、Developer ID による署名と Apple の公証はありません。macOS が起動を止める場合は、ソースコードを確認して手元でビルドしてください。
-
-**DMG** の場合は、[LimitNap-0.6.0.dmg](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg) と [SHA-256 ファイル](https://github.com/milkywebboy/LimitNap/releases/download/v0.6.0/LimitNap-0.6.0.dmg.sha256) を同じフォルダにダウンロードします。そのフォルダで以下を実行し、結果が `OK` であることを確認してから DMG を開き、LimitNap を「アプリケーション」にドラッグします。
-
-```sh
-shasum -a 256 -c LimitNap-0.6.0.dmg.sha256
-```
-
-**Homebrew** の場合は、以下のコマンドでプロジェクトの配布元を登録し、アプリをインストールします。
-
-```sh
-brew tap milkywebboy/limitnap https://github.com/milkywebboy/LimitNap.git
-brew install --cask milkywebboy/limitnap/limitnap
-```
-
-どちらも標準のインストール先は `/Applications/LimitNap.app` です。起動後にメニューバーの月をクリックします。
-
 ## 使い方
 
 メニューバーの月のアイコンをクリックします。初期言語は英語です。どのタブからでも歯車（Settings）→「Language」→「日本語」で表示を切り替えられます。次回の起動時も選んだ言語が使われます。
 
 起動時の「ALL」タブには全アカウントの使用率と監視中の会話が表示されます。利用枠ごとに同じ長さのバー、使用率、リセット予定時刻を1行に表示します。各タブのロゴでサービスを見分けられます。監視中の会話にはアカウント名が付き、再開待ちの会話は予定時刻の早い順に並びます。
+
+[Claude Code](#claude-code) の使用率も表示できます。自動停止・再開は Codex のみが対象です。
+
+<details>
+<summary>複数アカウントの表示例を見る（サンプルデータ）</summary>
+
+<img src="menu-ja.png" width="375" alt="「ALL」タブに2つのアカウントと再開待ちの会話2件、再開に失敗した会話1件を表示">
+
+</details>
 
 1. 監視対象や停止条件を設定する Codex アカウントのタブを選びます。「読み取り専用」の場合は「共有接続で開く」を選び、別の ChatGPT ウィンドウが開いたら、必要に応じてログインしてください。
 2. 「共有接続」の表示を確認し、**新しく開いたウィンドウで**作業します。通常のウィンドウと同じ履歴が見えても、別のサーバーで実行中の作業には停止要求が届きません。同じ会話を複数のウィンドウから同時に実行しないでください。
@@ -94,6 +120,8 @@ brew install --cask milkywebboy/limitnap/limitnap
   - 次のリセット時刻がまだ過ぎておらず、元の予定と同じかそれ以降であること。使用率が0%なら、時刻が明示的に `resetsAt: null` の場合も対象です。
 - 手動停止、入力や承認待ち、一時停止中の Goal、結果が不明な送信は自動再開しません。再開予定を取り消すには会話の「…」から監視を解除します。
 - 再開時には元の会話の権限が使われ、利用枠を消費します。停止以前の変更や外部処理は取り消されません。自動制御時は確認完了の15秒後に再確認します。Mac を起動したまま、LimitNap と共有ウィンドウを開いておいてください。
+
+開発記事で[予定より早いリセットの判定方法](https://dev.milkywebboy.chatgpt.site/notes/recovery)と[応答が途切れた場合に続行指示の二重送信を防ぐ仕組み](https://dev.milkywebboy.chatgpt.site/notes/replay)をテスト例とともに解説しています。
 
 ## 再開に失敗した会話を確認する
 
@@ -131,5 +159,7 @@ Claude Code が初回の応答後に5時間枠や7日間枠の情報を返すと
 アカウント識別子、会話名、再開予定などはローカルの `~/Library/Application Support/LimitNap/` に保存します。Codex の認証情報や作業履歴を含む可能性があるため、外部に共有しないでください。アカウントを一覧から削除してもデータは消えません。
 
 `make smoke` は一時ホームとローカルの模擬モデルを使い、実際の Codex サーバーの停止と再開を検証します。実際の週間リセットを待つ試験と、有料アカウント2件での同時試験は行っていません。共有接続はデスクトップ版の仕様変更の影響を受けます。
+
+[問題を報告する](https://github.com/milkywebboy/LimitNap/issues)際は、macOS・LimitNap・ChatGPT のバージョン、操作手順、期待した結果を添えてください。アカウント情報、会話の内容、生のログは含めないでください。
 
 [英語版と技術情報](../README.md) · [MIT ライセンス](../LICENSE) · [サービスロゴの出典とライセンス](../NOTICE)

@@ -1,8 +1,10 @@
-.PHONY: all build test smoke preview install
+.PHONY: all build demo test smoke preview install
 
 all: build
 build:
 	bash scripts/build.sh
+demo:
+	@python3 -I -B scripts/demo.py
 test:
 	python3 -B -m unittest discover -s tests -v
 ifeq ($(shell uname -s),Darwin)
