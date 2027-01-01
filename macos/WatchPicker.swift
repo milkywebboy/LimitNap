@@ -125,6 +125,20 @@ struct HistorySection: View {
     let account: Profile
     let entries: [HistorySession]
 
+    private func watchLabel(_ entry: HistorySession) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus.circle").foregroundColor(accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.name).lineLimit(1).truncationMode(.middle)
+                Text(tr("Stored in \(entry.sourceLabel)", "保存元 \(entry.sourceLabel)"))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text(dateText(entry.updatedAt)).font(.caption).monospacedDigit()
+                .foregroundStyle(.secondary).fixedSize()
+        }.contentShape(Rectangle())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Label(tr("Other local history", "別の保存先の履歴"), systemImage: "clock.arrow.circlepath")
@@ -134,26 +148,18 @@ struct HistorySection: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5).padding(.bottom, 4)
             ForEach(entries) { entry in
+                let addTitle = tr("Add to Watched", "監視に追加")
+                let addLabel = "\(addTitle) · \(account.label) · \(entry.name)"
                 HStack(spacing: 8) {
                     Button {
                         model.send("watch-history", ["thread": entry.id, "sourceProfile": entry.sourceProfile],
                                    profile: account.id)
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "plus.circle").foregroundColor(accent)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(entry.name).lineLimit(1).truncationMode(.middle)
-                                Text(tr("Stored in \(entry.sourceLabel)", "保存元 \(entry.sourceLabel)"))
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            Text(dateText(entry.updatedAt)).font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary).fixedSize()
-                        }.contentShape(Rectangle())
+                        watchLabel(entry)
                     }.buttonStyle(.plain)
                         .disabled(model.busy || model.demo || account.error != nil || account.watched.count >= 30)
-                        .accessibilityLabel(tr("Add to Watched", "監視に追加") + " · " + account.label + " · " + entry.name)
-                        .help(tr("Add to Watched", "監視に追加") + " · " + entry.name)
+                        .accessibilityLabel(addLabel)
+                        .help(addTitle + " · " + entry.name)
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(entry.id, forType: .string)
