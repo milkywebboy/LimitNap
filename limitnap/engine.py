@@ -67,17 +67,29 @@ class Store:
 
 
 def identity(api):
-    data = api.call("account/read", {"refreshToken": False})
-    account = data.get("account") or {}
-    if account.get("type") != "chatgpt" or not data.get("userId"):
-        raise StateError("sign-in")
+    def read_account():
+        data = api.call("account/read", {"refreshToken": False})
+        account = data.get("account") or {}
+        if account.get("type") != "chatgpt" or not data.get("userId"):
+            raise StateError("sign-in")
+        return data, account
+
+    before, account = read_account()
     limits = api.call("account/rateLimits/read")
     if not limits.get("accountId"):
         raise StateError("no-account")
-    routing = data.get("workspaceRouting") or {}
-    if routing.get("chatgptAccountId") and routing["chatgptAccountId"] != limits["accountId"]:
+    after, current_account = read_account()
+    # These RPCs are separate reads. Do not bind a user from one login to the
+    # quota account of another when the desktop login changes between them.
+    if before["userId"] != after["userId"] or account != current_account:
         raise StateError("identity-mismatch")
-    return (data["userId"], limits["accountId"]), account, limits
+    for data in (before, after):
+        routing = data.get("workspaceRouting")
+        if routing is not None:
+            if (not isinstance(routing, dict)
+                    or routing.get("chatgptAccountId") != limits["accountId"]):
+                raise StateError("identity-mismatch")
+    return (after["userId"], limits["accountId"]), current_account, limits
 
 
 def thread_list(api, ids=None):

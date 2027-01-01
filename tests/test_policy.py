@@ -178,6 +178,18 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(decide(limits(100), other, now=NOW).action, "idle")
         self.assertEqual(decide(limits(100), self.stopped, now=NOW).action, "idle")
 
+    def test_missing_failure_time_cannot_adopt_a_later_quota_window(self):
+        failed = thread("failed", "usageLimitExceeded")
+        failed["status"] = {"type": "notLoaded"}
+        failed["turns"][0].pop("completedAt")
+        later = NOW + WEEK * 60
+        exhausted = limits(100, reset=later + 1200)
+        decision = decide(exhausted, failed, now=later)
+        self.assertEqual((decision.action, decision.reason), ("review", "unverified-limit"))
+        self.assertIsNone(decision.job)
+        failed["turns"][0]["completedAt"] = later - 60
+        self.assertEqual(decide(exhausted, failed, now=later).action, "wait")
+
     def test_network_429_is_not_a_quota_failure(self):
         error = {"httpConnectionFailed": {"httpStatusCode": 429}}
         other = thread("failed", error)

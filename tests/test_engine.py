@@ -38,7 +38,9 @@ class FakeCodex:
 
     def call(self, method, params=None, timeout=12):
         if method == "account/read":
-            return {"userId": self.user, "account": {"type": "chatgpt", "email": "test@example.org"}}
+            return {"userId": self.user,
+                    "account": {"type": "chatgpt", "email": "test@example.org"},
+                    "workspaceRouting": {"chatgptAccountId": self.account}}
         if method == "account/rateLimits/read":
             window = {"usedPercent": self.usage, "windowDurationMins": 10080, "resetsAt": self.reset}
             return {"ordinaryUsageAllowed": self.allowed, "accountId": self.account,
@@ -158,7 +160,8 @@ class MonitorTests(TestCase):
     def test_detects_limit_failure_but_waits_for_service_permission(self):
         self.a.status = "notLoaded"
         self.a.turn = {"id": "original", "status": "failed",
-                       "error": {"codexErrorInfo": "usageLimitExceeded"}}
+                       "error": {"codexErrorInfo": "usageLimitExceeded"},
+                       "completedAt": self.now - 60}
         self.a.usage = 100
         self.enable()
         self.assertTrue(self.poll()["pending"])
@@ -221,6 +224,36 @@ class MonitorTests(TestCase):
         sessions = self.command("rebind")["profiles"][0]["sessions"]
         self.assertFalse(sessions[0]["watched"])
         self.assertEqual(self.a.effects, ["turn/interrupt"])
+
+    def test_login_change_during_initial_identity_read_is_not_saved(self):
+        original = self.a.call
+
+        def switch_after_first_read(method, params=None):
+            response = original(method, params)
+            if method == "account/read" and self.a.user == "user-first":
+                self.a.user = "user-second"
+                self.a.account = "second"
+            return response
+
+        with patch.object(self.a, "call", side_effect=switch_after_first_read):
+            result = self.command()["profiles"][0]
+        self.assertEqual(result["error"], "identity-mismatch")
+        self.assertNotIn("identity", json.loads(self.store.path.read_text())["profiles"][0])
+        self.assertIsNone(self.command("status")["profiles"][0]["error"])
+
+    def test_account_routing_must_match_quota_account(self):
+        original = self.a.call
+
+        def mismatched_routing(method, params=None):
+            response = original(method, params)
+            if method == "account/read":
+                response["workspaceRouting"] = {"chatgptAccountId": "different"}
+            return response
+
+        with patch.object(self.a, "call", side_effect=mismatched_routing):
+            result = self.command()["profiles"][0]
+        self.assertEqual(result["error"], "identity-mismatch")
+        self.assertNotIn("identity", json.loads(self.store.path.read_text())["profiles"][0])
 
     def test_manual_continuation_drops_pending_job(self):
         self.enable()
@@ -370,7 +403,8 @@ class MonitorTests(TestCase):
             if method == "turn/start":
                 self.a.status = "idle"
                 self.a.turn = dict(id=str(len(self.a.messages)), status="failed",
-                                   error={"codexErrorInfo": "usageLimitExceeded"})
+                                   error={"codexErrorInfo": "usageLimitExceeded"},
+                                   completedAt=self.now)
                 return {"turn": dict(self.a.turn)}
             return response
 

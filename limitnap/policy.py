@@ -145,11 +145,9 @@ def _quota_failure(turn):
 
 
 def _current_failure(turn, blocking, now):
-    # Older servers may omit completedAt. A live exhausted window is still
-    # required. Reject a timestamp that demonstrably predates every window.
+    # Without completedAt, an old latest failure cannot be distinguished from
+    # a failure in the currently exhausted window. Require a verifiable time.
     completed = turn.get("completedAt")
-    if completed is None:
-        return True
     if not _number(completed) or not 0 < completed <= now + 60:
         return False
     for window in blocking.values():
