@@ -4,7 +4,7 @@
 
 LimitNap is a macOS menu bar app. Pick a conversation and set a usage threshold (95% by default). LimitNap asks Codex to pause at that threshold, then waits for your allowance to recover. It checks the account, workspace and latest turn before sending a new prompt in that chat.
 
-[**Install on Mac**](#install-on-mac) · [Try the offline demo](#try-the-offline-demo) · [First run](#first-run) · [日本語ガイド](docs/ja.md) · [Website](https://dev.milkywebboy.chatgpt.site/limitnap/?lang=en)
+[**Install on Mac**](#install-on-mac) · [Try the offline demo](#try-the-offline-demo) · [First run](#first-run) · [Usage limits](#codex-usage-limit-messages) · [日本語ガイド](docs/ja.md) · [Website](https://dev.milkywebboy.chatgpt.site/limitnap/?lang=en)
 
 ![Sample session. LimitNap pauses API tests at 95%, waits past the estimated reset and resumes in the same chat once usage drops to 0%.](docs/resume.gif)
 
@@ -110,6 +110,22 @@ LimitNap checks the local `state_5.sqlite` indexes of your other configured Code
 On a watched session, click the pencil or choose **… → Resume prompt…**. Enter up to 4,000 Unicode code points and click **Save**. LimitNap appends your instructions to the standard continuation when the session resumes. **Avoid secrets. LimitNap saves these instructions locally as plain text.**
 
 By default, the instructions apply only to the next automatic resume. LimitNap clears them when Codex confirms the new turn or if you start a new turn manually while waiting. Select **Use on every resume** to keep them. Choose **Clear → Save** to return to the standard continuation.
+
+## Codex usage limit messages
+
+If Codex stops at a usage limit, check **Settings → Usage** for the affected window and reset time. These are examples from the Japanese interface. The times vary by account.
+
+> 利用制限に達しました。続行するにはプランをアップグレードするか、クレジットを追加してください。または15:21にもう一度お試しください。
+
+> 利用上限に達したため、15:18まで利用できません 続けるには使用量上限を引き上げてください。使用量がリセットされるまでは、新しい即時チャットを始めることもできます。
+
+**[日本語で対処法を読む](docs/ja.md#codex-の利用制限に達したときの対処法)**
+
+- **Continue manually.** Once usage is available, check the last result in the original chat. If work stopped, ask Codex to continue from the first unfinished step.
+- **Still blocked after the displayed time?** Check other limits, including the weekly window. If all have reset, see [OpenAI’s usage guidance](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan).
+- **Resume automatically on Mac.** [Open shared Codex](#first-run) with the original account and workspace. Watch the affected chat while the quota is exhausted. On v0.6.0, enable **Auto** for that account. Keep the Mac awake with LimitNap and the shared Codex window open. Unwatch before taking over manually.
+
+LimitNap checks [reported usage and the latest turn](#how-recovery-works). The displayed text and time alone never trigger a resume. LimitNap cannot raise limits or purchase credits. Continuing uses quota.
 
 ## How recovery works
 
